@@ -81,6 +81,8 @@
       row.hasAttribute("data-op-live-drag")||row.hasAttribute("data-op-magnetic-pull")||cascadeState==="hiding"||cascadeState==="showing";
   }
   function centerToolbar(){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("geometry-center",undefined):undefined;
+    try{
     if(centering||!geometryWriteAllowed())return false;
     centering=true;
     const order=stripOrderSnapshot;
@@ -204,6 +206,7 @@
       if(!accepted&&committedStripPlacement?.order===order)committedStripPlacement=null;
       centering=false;
     }
+    }finally{perfDone?.();}
   }
   // Read actual resting rows only after centering/partition writes.
   // This snapshot is scoped to one synchronous pass, not a cross-frame cache.
@@ -215,6 +218,8 @@
     return !dead&&hoverSupported()&&!!toolbarWrapper&&!root.hasAttribute("data-zr-closing")&&!root.hasAttribute("data-zr-center-motion")&&!restingGeometryBlocked();
   }
   function measureToolbarGeometry(force=false,center=true){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("geometry-measure",undefined):undefined;
+    try{
     if(!geometryWriteAllowed())return null;
     if(center&&!centerToolbar()&&force)return null;
     if(!geometryWriteAllowed())return null;
@@ -242,6 +247,7 @@
     }
     adaptiveHeightDirty=false;
     return {rows,changed};
+    }finally{perfDone?.();}
   }
   function armGeometry(){
     if(dead||!geometryDirty||geometryFrame||geometryRunning)return;
@@ -267,6 +273,8 @@
     queueGeometry(GEOMETRY_HEIGHT|GEOMETRY_CONTOUR);
   }
   function flushGeometry(now,ticket){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("geometry-flush",undefined):undefined;
+    try{
     if(ticket!==geometryTicket)return;
     geometryFrame=0;
     if(dead){geometryDirty=0;return;}
@@ -287,6 +295,7 @@
       geometryRunning=false;
       armGeometry();
     }
+    }finally{perfDone?.();}
   }
   function cancelGeometry(){
     geometryTicket++;

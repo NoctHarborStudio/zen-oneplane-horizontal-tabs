@@ -1,4 +1,6 @@
   function reconcilePanel(){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("panel-reconcile",undefined):undefined;
+    try{
     if(panelTimer)window.clearTimeout(panelTimer);
     panelTimer=0;
     if(!toolbarWrapper)return;
@@ -24,6 +26,7 @@
       else clearTabHover(true);
     }
     if(state.wait>0)panelTimer=window.setTimeout(reconcilePanel,Math.ceil(state.wait)+1);
+    }finally{perfDone?.();}
   }
   function onWorkspaceMotion(){
     typeof window!=="undefined"&&window.__nocturneTrace?.("panel.workspace.motion",()=>({phase:root.getAttribute('data-zr-workspace-phase')}),{sample:1800});
@@ -122,6 +125,8 @@
   // toolbar without a new pointer movement. Reconcile the current layout
   // and stale visual state, never synthesize a window move.
   function onWindowGeometryChanged(){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("window-resize",undefined):undefined;
+    try{
     if(dead)return;
     checkCenterGeometry("window");
     if(dead)return;
@@ -144,6 +149,7 @@
     onCompactChanged();
     schedule();
     window.requestAnimationFrame(revealSelectedInStrip);
+    }finally{perfDone?.();}
   }
   function onCompactChanged() {
     retireChangedDragChromeFrame("compact-mode");

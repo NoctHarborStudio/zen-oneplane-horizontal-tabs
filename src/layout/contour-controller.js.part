@@ -27,9 +27,12 @@
     catch{return "off";}
   }
   function paintContour(force=false,prehover=false,rows=null){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("contour-paint",undefined):undefined;
+    try{
     if(contourPainting)return false;
     contourPainting=true;
     try{return paintContourNow(force,prehover,rows);}finally{contourPainting=false;}
+    }finally{perfDone?.();}
   }
   function contourWriteAllowed(force){
     return !dead&&!!toolbarWrapper&&hoverSupported()&&!restingGeometryBlocked()&&!root.hasAttribute("data-zr-closing")&&!root.hasAttribute("data-zr-center-motion")&&!root.hasAttribute("data-op-bookmark-wave")&&!document.getElementById("PlacesToolbarItems")?.hasAttribute("data-zr-fold-bookmarks")&&

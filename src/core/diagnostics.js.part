@@ -1,7 +1,7 @@
 /* Nocturne preview.18 diagnostic recorder — read-only chrome telemetry.
  * No content, URLs, titles, input values or native identifiers. */
 (()=>{
-  const win=window,doc=document,root=doc.documentElement,VERSION="0.3.0-preview.219",PREF="zen.nocturne.diagnostics.enabled";
+  const win=window,doc=document,root=doc.documentElement,VERSION="0.3.0-preview.220",PREF="zen.nocturne.diagnostics.enabled";
   if(typeof win.addUnloadListener!=="function"||root.hasAttribute("popup-window"))return;
   try{win.__nocturneDiagnostics?.dispose?.();}catch{}
   const started=Date.now(),id=started.toString(36)+"-"+Math.random().toString(36).slice(2,8);
@@ -48,6 +48,60 @@
   const now=()=>win.performance.now(),get=id=>doc.getElementById(id);
   const enabled=()=>{try{return Services.prefs.getBoolPref(PREF,true);}catch{return true;}};
   const round=v=>Number.isFinite(v)?Math.round(v*100)/100:null;
+  // Bounded flight recorder; no new geometry reads or permanent RAF.
+  const PERF_OWNERS=new Set(["tabs-sync","tabs-select","tabs-change","tabs-reveal","home-ensure","home-render","home-select","home-search-observer","geometry-center","geometry-measure","geometry-flush","contour-paint","address-mutation","address-phase","address-input","panel-reconcile","window-resize","tabs-observer","workspace-observer","toolbar-observer","home-state-observer","geometry-observer","diagnostics-record","diagnostics-snapshot","diagnostics-persist","diagnostics-observer"]);
+  const PERF_RECENT=128,PERF_STALLS=32,PERF_HEARTBEAT=250;
+  const recentSpans=[],stalls=[];
+  let stallsDropped=0,heartbeat=0,heartbeatDue=0,frameCallbackAt=null;
+  function beginSpan(owner,count){
+    if(dead||quiescing||!enabled()||!PERF_OWNERS.has(owner))return undefined;
+    const start=now();let finished=false;
+    return ()=>{
+      if(finished)return;finished=true;
+      if(dead||quiescing||!enabled())return;
+      const end=now(),ms=end-start;
+      if(!Number.isFinite(ms)||ms<0.25)return;
+      const span={owner,start:round(start),end:round(end),ms:round(ms)};
+      if(Number.isFinite(count)&&count>=0)span.count=Math.min(100000,Math.floor(count));
+      if(recentSpans.length===PERF_RECENT)recentSpans.shift();
+      recentSpans.push(span);
+      // Internal spans must never recursively log or dirty writes.
+      if(ms>=12&&!owner.startsWith("diagnostics-"))record("perf.span",span,
+        ms>=50?{}:{throttle:200,key:"perf.span."+owner});
+    };
+  }
+  function foreground(){
+    try{
+      if(doc.visibilityState==="hidden"||typeof win.STATE_MINIMIZED==="number"&&win.windowState===win.STATE_MINIMIZED)return false;
+      if(typeof doc.hasFocus==="function")return doc.hasFocus();
+    }catch{return null;}
+    return null;
+  }
+  function reportGap(event,start,end,ms,contextStart=start){
+    const active=foreground();if(active===false)return;
+    const overlaps=recentSpans.filter(s=>s.end>=contextStart&&s.start<=end);
+    const spans=overlaps.slice().sort((a,b)=>b.ms-a.ms).slice(0,12);
+    record(event,{start,end,ms,contextStart,foreground:active,spanCount:overlaps.length,
+      spans,phase:attrState(root,rootAttrs)});
+  }
+  function stopHeartbeat(){
+    if(heartbeat)win.clearTimeout(heartbeat);
+    heartbeat=0;heartbeatDue=0;
+  }
+  function refreshHeartbeat(){
+    if(dead||quiescing||!enabled()||privateWindow()||foreground()!==true){stopHeartbeat();return;}
+    if(heartbeat)return;
+    heartbeatDue=now()+PERF_HEARTBEAT;
+    heartbeat=win.setTimeout(heartbeatTick,PERF_HEARTBEAT);
+  }
+  function heartbeatTick(){
+    heartbeat=0;
+    if(dead||quiescing||!enabled()||privateWindow()||foreground()!==true){heartbeatDue=0;return;}
+    const end=now(),due=heartbeatDue,late=end-due;
+    // Timer lateness is not the exact blocking task or a presented frame.
+    if(due&&late>=50)reportGap("perf.event-loop-gap",due,end,late,due-PERF_HEARTBEAT);
+    refreshHeartbeat();
+  }
   // Trace metadata is structural, not a channel for page/file/user strings.
   const EVENT_NAME=/^[a-z][a-z0-9_-]{0,31}(?:\.[A-Za-z0-9_][A-Za-z0-9_:-]{0,31}){0,4}$/;
   const FIELD_NAME=/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
@@ -181,7 +235,7 @@
     }
     return result;
   }
-  function exportData(){return {schema:2,version:VERSION,window:id,started,dropped,startup:startupEvents.slice(),events:entries.slice()};}
+  function exportData(){return {schema:2,version:VERSION,window:id,started,dropped,startup:startupEvents.slice(),events:entries.slice(),stalls:stalls.slice(),stallsDropped};}
   function dump(){return JSON.stringify(exportData(),null,2);}
   // Trusted static package code, executed in an independent Gecko global.
   // The queue retains only parsed JSON, never a browser window or callback.
@@ -281,6 +335,8 @@
   }
   const MAX_EVENTS=3200;
   function persist(){
+    const perfDone=beginSpan("diagnostics-persist");
+    try{
     if(privateWindow()||!enabled()||legacy||conflict||store?.contract!==1)return Promise.resolve(false);
     try{
       const job=store.submit(JSON.stringify({...exportData(),updated:Date.now()}));
@@ -289,6 +345,7 @@
         return ok;
       },()=>false);
     }catch{return Promise.resolve(false);}
+    }finally{perfDone?.();}
   }
   function startupPlaying(){return root.getAttribute("data-zr-startup-phase")==="playing"||root.hasAttribute("data-nocturne-boot");}
   function scheduleWrite(){if(!writeTimer&&!dead&&!quiescing&&!privateWindow())writeTimer=win.setTimeout(()=>{
@@ -304,6 +361,8 @@
     return job;
   }
   function record(event,detail=null,options={}){
+    const perfDone=beginSpan("diagnostics-record");
+    try{
     if(dead||!enabled()||typeof event!=="string"||event.length>96||!EVENT_NAME.test(event))return;
     try{
       const t=now(),interval=Number.isFinite(options?.throttle)&&options.throttle>0?Math.min(options.throttle,60000):0;
@@ -323,11 +382,16 @@
       const item={n:++seq,t:round(now()),event,data};
       if(startupEvents.length<100&&(/^(assembly\.|layout\.|boot\.)/.test(event)||event.startsWith("center.")&&item.data?.owner==="startup"))startupEvents.push(item);
       entries.push(item);if(entries.length>MAX_EVENTS){entries.shift();dropped++;}
+      if((event==="perf.frame-gap"||event==="perf.event-loop-gap")&&item.data?.ms>=80){
+        if(stalls.length===PERF_STALLS){stalls.shift();stallsDropped++;}
+        stalls.push(item);
+      }
       dirty=true;
-      if(event!=="sample")win.console.info("[Nocturne diag "+id+"] "+JSON.stringify(item));
+      if(event!=="sample"&&!event.startsWith("perf."))win.console.info("[Nocturne diag "+id+"] "+JSON.stringify(item));
       if(options.flush||quiescing)void flush();else scheduleWrite();
       if(options.sample)arm(options.sample===true?1600:options.sample);
     }catch{}
+    }finally{perfDone?.();}
   }
   const rootAttrs=["data-zr-center-handoff","data-zr-center-motion","data-zr-center-pending","oneplane-active","data-op-startup-ready","data-zr-startup-phase","data-nocturne-boot","data-zr-closing","data-zr-workspace-phase","data-op-bookmark-wave","zen-compact-mode","customizing","inDOMFullscreen","inFullscreen"];
   const attrs=[...rootAttrs,"data-op-panel-open","oneplane-url-hold","oneplane-drag-hold","oneplane-startup-hold","oneplane-hub-hold","oneplane-tab-menu-hold","oneplane-home-hold","oneplane-workspace-hold","oneplane-download-hold","zen-has-hover","has-popup-menu","zen-compact-mode-active","data-ready","data-op-overflow-row","data-op-adaptive-compact","data-op-dragging","data-op-inline-drag","data-op-lane-drag","data-op-group-pull","data-op-live-drag","data-op-vanishing-home","data-op-vanishing-presentation","data-op-vanishing-ghost","data-op-vanishing-tail-source","data-op-drag-commit","data-op-url-phase","data-op-home-open","data-op-lane-ghost","data-op-magnetic-pull","data-op-magnetic-source","data-op-detached","data-op-pulling","data-op-drag-follow","data-op-reinsert","data-zr-workspace-geometry","data-zr-workspace-motion","data-zr-center-card","data-zr-workspace-height-motion","data-zr-workspace-surface","data-zr-workspace-page","data-zr-home-covered","data-zr-startup-effect","data-zr-close-effect","hidden","collapsed","open","focused"];
@@ -364,6 +428,8 @@
   }
   function frameSummary(){const frame={count:gaps.length,max:gaps.length?round(Math.max(...gaps)):null,over25:gaps.filter(v=>v>25).length};gaps=[];return frame;}
   function snapshot(){
+    const perfDone=beginSpan("diagnostics-snapshot");
+    try{
     // The cold start itself is the workload under investigation. Don't
     // force dozens of style/layout reads or animation enumerations mid-run.
     // Keep the frame-gap stream and resume full geometry on handoff.
@@ -402,10 +468,23 @@
     previousMetrics=metrics;
     const bookmarkFlow=root.hasAttribute("data-zr-closing")?win.__nocturneCenterMotion?.bookmarkPlaybackSample?.():null;
     return {root:attrState(root,rootAttrs),counts,frame,full,metrics:delta,...(bookmarkFlow?{bookmarkFlow}:{})};
+    }finally{perfDone?.();}
   }
-  function frameTick(t){raf=0;if(dead||quiescing||!enabled()||now()>until)return;if(frameLast&&gaps.length<300)gaps.push(t-frameLast);frameLast=t;raf=win.requestAnimationFrame(frameTick);}
-  function sample(){timer=0;if(dead||quiescing||!enabled()||now()>until){frameLast=0;return;}record("sample",snapshot);timer=win.setTimeout(sample,180);}
-  function arm(ms=1600){if(dead||quiescing||!enabled())return;until=Math.max(until,now()+Math.min(3000,Math.max(100,ms)));if(!timer)timer=win.setTimeout(sample,50);if(!raf){frameLast=0;raf=win.requestAnimationFrame(frameTick);}}
+  function frameTick(t){
+    raf=0;if(dead||quiescing||!enabled())return;
+    const end=now();
+    if(frameCallbackAt!==null){
+      const delta=t-frameLast;
+      if(gaps.length<300&&delta>=0)gaps.push(delta);
+      // A stall can carry the callback beyond the armed interval.
+      if(delta>=40)reportGap("perf.frame-gap",frameCallbackAt,end,delta);
+    }
+    frameLast=t;frameCallbackAt=end;
+    if(end<=until)raf=win.requestAnimationFrame(frameTick);
+    else{frameLast=0;frameCallbackAt=null;}
+  }
+  function sample(){timer=0;if(dead||quiescing||!enabled()||now()>until){if(!raf){frameLast=0;frameCallbackAt=null;}return;}record("sample",snapshot);timer=win.setTimeout(sample,180);}
+  function arm(ms=1600){if(dead||quiescing||!enabled())return;refreshHeartbeat();until=Math.max(until,now()+Math.min(3000,Math.max(100,ms)));if(!timer)timer=win.setTimeout(sample,50);if(!raf){frameLast=0;frameCallbackAt=null;raf=win.requestAnimationFrame(frameTick);}}
   function listen(target,type,fn){const guarded=(...args)=>{if(!dead&&!quiescing)fn(...args);};target.addEventListener(type,guarded,true);removers.push(()=>target.removeEventListener(type,guarded,true));}
   function bindNative(){
     const tc=win.gBrowser?.tabContainer;if(!tc||nativeContainer===tc)return;nativeContainer=tc;
@@ -416,6 +495,7 @@
     quiescing=true;
     let failed=0;
     const release=fn=>{try{fn();}catch{failed++;}};
+    release(stopHeartbeat);frameCallbackAt=null;recentSpans.length=0;
     release(()=>observer?.disconnect());observer=null;
     for(const off of removers.splice(0))release(off);
     if(timer)release(()=>win.clearTimeout(timer));if(writeTimer)release(()=>win.clearTimeout(writeTimer));if(raf)release(()=>win.cancelAnimationFrame(raf));
@@ -470,7 +550,7 @@
     const own=target=>target===win||target===doc;
     return own(event?.target)&&(!event.originalTarget||own(event.originalTarget));
   }
-  const api={version:VERSION,fileName,dump,flush,dispose,requestDispose,claimLayout,mark:label=>{if(typeof label!=="string"||!MARK_LABEL.test(label))return false;record("user.mark",{label},{sample:2500,flush:true});return true;}};
+  const api={version:VERSION,fileName,dump,flush,dispose,requestDispose,claimLayout,beginSpan,mark:label=>{if(typeof label!=="string"||!MARK_LABEL.test(label))return false;record("user.mark",{label},{sample:2500,flush:true});return true;}};
   win.__nocturneDiagnostics=api;win.__nocturneTrace=record;
   const earlyBoot=win.__nocturneEarlyBoot;
   try{
@@ -478,19 +558,30 @@
     win.addUnloadListener(()=>{try{earlyBoot?.cleanup?.();}finally{requestDispose();}});
     observer=new win.MutationObserver(records=>{
       if(dead||quiescing||!enabled())return;
+      const perfDone=beginSpan("diagnostics-observer",records.length);
+      try{
       const changes=[];for(const r of records){const key=r.target===root?"root":[...nodes].find(x=>x[1]===r.target)?.[0];if(key){const value=r.target.getAttribute(r.attributeName),cache=changedAttrs.get(r.target)||new Map();if(cache.has(r.attributeName)&&cache.get(r.attributeName)===value)continue;cache.set(r.attributeName,value);changedAttrs.set(r.target,cache);changes.push({node:key,attr:r.attributeName,value});}}
       if(changes.length)record("chrome.attributes",()=>changes);
+      }finally{perfDone?.();}
     });
     observer.observe(root,{attributes:true,attributeFilter:rootAttrs});
     for(const type of ["OnePlane:StartupState","ZenRefined:WorkspaceTransition","ZenWorkspaceDataChanged","ZenCompactMode:Toggled","ZenCompactMode:LayoutUpdate","OnePlane:DownloadHostChanged","ZenViewSplitter:SplitViewActivated","ZenViewSplitter:SplitViewDeactivated","sizemodechange","resize","activate","deactivate","beforecustomization","aftercustomization"]){
-      listen(win,type,()=>{if(!enabled())return;bindNative();observeTargets();record("event."+type,()=>({phase:attrState(root,rootAttrs),size:[win.innerWidth,win.innerHeight]}),{sample:2000,throttle:70});});
+      listen(win,type,()=>{
+        if(type==="deactivate"||type==="activate"){stopHeartbeat();frameCallbackAt=null;}
+        if(!enabled())return;
+        bindNative();observeTargets();record("event."+type,()=>({phase:attrState(root,rootAttrs),size:[win.innerWidth,win.innerHeight]}),{sample:2000,throttle:70});
+        if(type==="deactivate"){stopHeartbeat();frameCallbackAt=null;}else if(type==="activate")refreshHeartbeat();
+      });
     }
     for(const type of ["beforeunload","pagehide","unload"])listen(win,type,event=>{
       if(!windowEvent(event))return;
       record("window."+type,()=>({phase:attrState(root,rootAttrs),closed:win.closed}),{flush:true});
       if(type==="unload")requestDispose(true);
     });
-    bindNative();observeTargets();
+    if(typeof doc.addEventListener==="function")listen(doc,"visibilitychange",()=>{
+      frameCallbackAt=null;refreshHeartbeat();
+    });
+    bindNative();observeTargets();refreshHeartbeat();
     record("diagnostics.ready",()=>({version:VERSION,writer:writerMode,paintCount:win.windowUtils?.paintCount,delayed:!!win.gBrowserInit?.delayedStartupFinished,size:[win.innerWidth,win.innerHeight],private:privateWindow(),reducedMotion:!!win.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,reducedTransparency:!!win.matchMedia?.("(prefers-reduced-transparency: reduce)")?.matches,motionEnabled:Services.prefs.getBoolPref("zen.nocturne.motion.enabled",true),fullscreenAnimationDisabled:Services.prefs.getBoolPref("zen.nocturne.fullscreen.disable-animation",true),fullscreenEnterZero:Services.prefs.getStringPref?.("full-screen-api.transition-duration.enter","") === "0 0",fullscreenLeaveZero:Services.prefs.getStringPref?.("full-screen-api.transition-duration.leave","") === "0 0",homeTransparent:Services.prefs.getBoolPref("zen.nocturne.home.transparent",true),directAlpha:Services.prefs.getBoolPref("zen.nocturne.home.direct-alpha",false),homeTintOpacity:Services.prefs.getIntPref?.("zen.nocturne.home.tint-opacity",65)??65,nativeMica:!!win.matchMedia?.("(-moz-windows-mica)")?.matches,windowTransparency:Services.prefs.getBoolPref("widget.transparent-windows",false),windowsMica:Services.prefs.getBoolPref("widget.windows.mica",false),linuxTransparency:Services.prefs.getBoolPref("zen.widget.linux.transparency",false),macVibrancy:Services.prefs.getBoolPref("zen.widget.macos.window-vibrancy",false)}),{sample:6000,flush:true});
     const early=win.__nocturneEarlyTrace||[];delete win.__nocturneEarlyTrace;
     for(const item of early)record(item.event,()=>({earlyAt:item.t,...item.data}),{sample:2000});

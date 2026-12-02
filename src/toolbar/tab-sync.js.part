@@ -63,6 +63,8 @@
     try{syncNow();}finally{syncing=false;}
   }
   function syncNow(){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("tabs-sync",undefined):undefined;
+    try{
     // Retire stale native gesture before the mirror can remove/reparent the
     // OS drag source, including a delayed Center/Workspace reconciliation.
     retireChangedNativeDragTopology("projection-sync");
@@ -201,6 +203,7 @@
     typeof window!=="undefined"&&window.__nocturneTrace?.("tabs.sync",()=>({native:tabs.length,mirror:visualTabs.length,groups:groups.length,entries:entries.size,overflow:row.hasAttribute('data-op-overflow-row'),homeOpen,phase:root.getAttribute('data-zr-workspace-phase')}),{throttle:120,sample:1200});
     scheduleGeometry();
     if(selectedRevealPending&&!restingGeometryBlocked()&&cascadeState==="idle")window.requestAnimationFrame(revealSelectedInStrip);
+    }finally{perfDone?.();}
   }
 
   function schedule() {
@@ -213,6 +216,8 @@
   }
   let selectedRevealPending=false;
   function revealSelectedInStrip(){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("tabs-reveal",undefined):undefined;
+    try{
     if(dead)return;
     if(restingGeometryBlocked()||cascadeState!=="idle"||root.hasAttribute("data-zr-center-motion")){selectedRevealPending=true;return;}
     selectedRevealPending=false;
@@ -227,8 +232,11 @@
       if(viewport===bottomLane)cancelOverflowMotion();
       viewport.scrollLeft+=delta;
     }
+    }finally{perfDone?.();}
   }
   function onSelect() {
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("tabs-select",undefined):undefined;
+    try{
     retireChangedNativeDragTopology("native-tab-select");
     if(restoreSearchTimer)cancelStartupSearchRestore("native-tab-select");
     typeof window!=="undefined"&&window.__nocturneTrace?.("tabs.select",()=>({home:row.hasAttribute('data-op-home-open'),phase:root.getAttribute('data-zr-workspace-phase'),overflow:row.hasAttribute('data-op-overflow-row')}),{sample:1800});
@@ -240,12 +248,16 @@
     schedule();
     alignAddressStart();
     window.requestAnimationFrame(revealSelectedInStrip);
+    }finally{perfDone?.();}
   }
   function onTabOpenOrClose(){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("tabs-change",undefined):undefined;
+    try{
     retireChangedNativeDragTopology("native-tab-change");
     if(restoreSearchTimer)cancelStartupSearchRestore("native-tab-change");
     guardPanelSwitch();
     schedule();
+    }finally{perfDone?.();}
   }
   function onNativeIconChanged(event){
     schedule();
@@ -262,15 +274,23 @@
     schedule();
   }
   const events = ["SSTabRestoring", "SSTabRestored", "TabOpen", "TabClose", "TabMove", "TabAttrModified", "TabPinned", "TabUnpinned", "TabShow", "TabHide", "TabBrowserInserted", "TabBrowserDiscarded", "ZenTabRemovedFromSplit"];
-  const tabObserver = new MutationObserver(()=>{
+  const tabObserver = new MutationObserver((records)=>{
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("tabs-observer",records?.length):undefined;
+    try{
     retireChangedNativeDragTopology("native-tab-observer");
     schedule();
+    }finally{perfDone?.();}
   });
-  const workspaceObserver = new MutationObserver(()=>{
+  const workspaceObserver = new MutationObserver((records)=>{
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("workspace-observer",records?.length):undefined;
+    try{
     retireChangedNativeDragTopology("native-workspace-observer");
     schedule();
+    }finally{perfDone?.();}
   });
-  const toolbarObserver = new MutationObserver(() => {
+  const toolbarObserver = new MutationObserver((records)=> {
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("toolbar-observer",records?.length):undefined;
+    try{
     if(dead)return;
     retireChangedDragChromeFrame("toolbar-children");
     retireIncomingDrag();
@@ -282,5 +302,6 @@
     movePageActions();
     const centered=centerToolbar();
     observeGeometry(centered);
+    }finally{perfDone?.();}
   });
 

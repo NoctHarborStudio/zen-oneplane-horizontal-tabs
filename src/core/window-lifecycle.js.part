@@ -212,7 +212,9 @@
       workspaceObserver.observe(wrapper, { subtree: true, childList: true, attributes: true, attributeFilter: ["active", "hidden"] });
     }
     toolbarObserver.observe(target, { childList: true });
-    geometryObserver = new ResizeObserver(()=>{
+    geometryObserver = new ResizeObserver((records)=>{
+      const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("geometry-observer",records?.length):undefined;
+      try{
       checkCenterGeometry("resize-observer");
       if(dead)return;
       retireChangedDragChromeFrame("native-edge-resize");
@@ -220,6 +222,7 @@
       // ResizeObserver delivery occurs before paint. Compensate edge
       // width changes now rather than a frame later.
       scheduleMeasuredGeometry(centerToolbar());
+      }finally{perfDone?.();}
     });
     observeGeometry();
     if(bookmarks&&!surface.hasAttribute("data-op-material-flat")){

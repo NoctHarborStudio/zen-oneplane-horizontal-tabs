@@ -86,7 +86,7 @@
 /* Nocturne preview.18 diagnostic recorder — read-only chrome telemetry.
  * No content, URLs, titles, input values or native identifiers. */
 (()=>{
-  const win=window,doc=document,root=doc.documentElement,VERSION="0.3.0-preview.219",PREF="zen.nocturne.diagnostics.enabled";
+  const win=window,doc=document,root=doc.documentElement,VERSION="0.3.0-preview.220",PREF="zen.nocturne.diagnostics.enabled";
   if(typeof win.addUnloadListener!=="function"||root.hasAttribute("popup-window"))return;
   try{win.__nocturneDiagnostics?.dispose?.();}catch{}
   const started=Date.now(),id=started.toString(36)+"-"+Math.random().toString(36).slice(2,8);
@@ -133,6 +133,60 @@
   const now=()=>win.performance.now(),get=id=>doc.getElementById(id);
   const enabled=()=>{try{return Services.prefs.getBoolPref(PREF,true);}catch{return true;}};
   const round=v=>Number.isFinite(v)?Math.round(v*100)/100:null;
+  // Bounded flight recorder; no new geometry reads or permanent RAF.
+  const PERF_OWNERS=new Set(["tabs-sync","tabs-select","tabs-change","tabs-reveal","home-ensure","home-render","home-select","home-search-observer","geometry-center","geometry-measure","geometry-flush","contour-paint","address-mutation","address-phase","address-input","panel-reconcile","window-resize","tabs-observer","workspace-observer","toolbar-observer","home-state-observer","geometry-observer","diagnostics-record","diagnostics-snapshot","diagnostics-persist","diagnostics-observer"]);
+  const PERF_RECENT=128,PERF_STALLS=32,PERF_HEARTBEAT=250;
+  const recentSpans=[],stalls=[];
+  let stallsDropped=0,heartbeat=0,heartbeatDue=0,frameCallbackAt=null;
+  function beginSpan(owner,count){
+    if(dead||quiescing||!enabled()||!PERF_OWNERS.has(owner))return undefined;
+    const start=now();let finished=false;
+    return ()=>{
+      if(finished)return;finished=true;
+      if(dead||quiescing||!enabled())return;
+      const end=now(),ms=end-start;
+      if(!Number.isFinite(ms)||ms<0.25)return;
+      const span={owner,start:round(start),end:round(end),ms:round(ms)};
+      if(Number.isFinite(count)&&count>=0)span.count=Math.min(100000,Math.floor(count));
+      if(recentSpans.length===PERF_RECENT)recentSpans.shift();
+      recentSpans.push(span);
+      // Internal spans must never recursively log or dirty writes.
+      if(ms>=12&&!owner.startsWith("diagnostics-"))record("perf.span",span,
+        ms>=50?{}:{throttle:200,key:"perf.span."+owner});
+    };
+  }
+  function foreground(){
+    try{
+      if(doc.visibilityState==="hidden"||typeof win.STATE_MINIMIZED==="number"&&win.windowState===win.STATE_MINIMIZED)return false;
+      if(typeof doc.hasFocus==="function")return doc.hasFocus();
+    }catch{return null;}
+    return null;
+  }
+  function reportGap(event,start,end,ms,contextStart=start){
+    const active=foreground();if(active===false)return;
+    const overlaps=recentSpans.filter(s=>s.end>=contextStart&&s.start<=end);
+    const spans=overlaps.slice().sort((a,b)=>b.ms-a.ms).slice(0,12);
+    record(event,{start,end,ms,contextStart,foreground:active,spanCount:overlaps.length,
+      spans,phase:attrState(root,rootAttrs)});
+  }
+  function stopHeartbeat(){
+    if(heartbeat)win.clearTimeout(heartbeat);
+    heartbeat=0;heartbeatDue=0;
+  }
+  function refreshHeartbeat(){
+    if(dead||quiescing||!enabled()||privateWindow()||foreground()!==true){stopHeartbeat();return;}
+    if(heartbeat)return;
+    heartbeatDue=now()+PERF_HEARTBEAT;
+    heartbeat=win.setTimeout(heartbeatTick,PERF_HEARTBEAT);
+  }
+  function heartbeatTick(){
+    heartbeat=0;
+    if(dead||quiescing||!enabled()||privateWindow()||foreground()!==true){heartbeatDue=0;return;}
+    const end=now(),due=heartbeatDue,late=end-due;
+    // Timer lateness is not the exact blocking task or a presented frame.
+    if(due&&late>=50)reportGap("perf.event-loop-gap",due,end,late,due-PERF_HEARTBEAT);
+    refreshHeartbeat();
+  }
   // Trace metadata is structural, not a channel for page/file/user strings.
   const EVENT_NAME=/^[a-z][a-z0-9_-]{0,31}(?:\.[A-Za-z0-9_][A-Za-z0-9_:-]{0,31}){0,4}$/;
   const FIELD_NAME=/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
@@ -266,7 +320,7 @@
     }
     return result;
   }
-  function exportData(){return {schema:2,version:VERSION,window:id,started,dropped,startup:startupEvents.slice(),events:entries.slice()};}
+  function exportData(){return {schema:2,version:VERSION,window:id,started,dropped,startup:startupEvents.slice(),events:entries.slice(),stalls:stalls.slice(),stallsDropped};}
   function dump(){return JSON.stringify(exportData(),null,2);}
   // Trusted static package code, executed in an independent Gecko global.
   // The queue retains only parsed JSON, never a browser window or callback.
@@ -366,6 +420,8 @@
   }
   const MAX_EVENTS=3200;
   function persist(){
+    const perfDone=beginSpan("diagnostics-persist");
+    try{
     if(privateWindow()||!enabled()||legacy||conflict||store?.contract!==1)return Promise.resolve(false);
     try{
       const job=store.submit(JSON.stringify({...exportData(),updated:Date.now()}));
@@ -374,6 +430,7 @@
         return ok;
       },()=>false);
     }catch{return Promise.resolve(false);}
+    }finally{perfDone?.();}
   }
   function startupPlaying(){return root.getAttribute("data-zr-startup-phase")==="playing"||root.hasAttribute("data-nocturne-boot");}
   function scheduleWrite(){if(!writeTimer&&!dead&&!quiescing&&!privateWindow())writeTimer=win.setTimeout(()=>{
@@ -389,6 +446,8 @@
     return job;
   }
   function record(event,detail=null,options={}){
+    const perfDone=beginSpan("diagnostics-record");
+    try{
     if(dead||!enabled()||typeof event!=="string"||event.length>96||!EVENT_NAME.test(event))return;
     try{
       const t=now(),interval=Number.isFinite(options?.throttle)&&options.throttle>0?Math.min(options.throttle,60000):0;
@@ -408,11 +467,16 @@
       const item={n:++seq,t:round(now()),event,data};
       if(startupEvents.length<100&&(/^(assembly\.|layout\.|boot\.)/.test(event)||event.startsWith("center.")&&item.data?.owner==="startup"))startupEvents.push(item);
       entries.push(item);if(entries.length>MAX_EVENTS){entries.shift();dropped++;}
+      if((event==="perf.frame-gap"||event==="perf.event-loop-gap")&&item.data?.ms>=80){
+        if(stalls.length===PERF_STALLS){stalls.shift();stallsDropped++;}
+        stalls.push(item);
+      }
       dirty=true;
-      if(event!=="sample")win.console.info("[Nocturne diag "+id+"] "+JSON.stringify(item));
+      if(event!=="sample"&&!event.startsWith("perf."))win.console.info("[Nocturne diag "+id+"] "+JSON.stringify(item));
       if(options.flush||quiescing)void flush();else scheduleWrite();
       if(options.sample)arm(options.sample===true?1600:options.sample);
     }catch{}
+    }finally{perfDone?.();}
   }
   const rootAttrs=["data-zr-center-handoff","data-zr-center-motion","data-zr-center-pending","oneplane-active","data-op-startup-ready","data-zr-startup-phase","data-nocturne-boot","data-zr-closing","data-zr-workspace-phase","data-op-bookmark-wave","zen-compact-mode","customizing","inDOMFullscreen","inFullscreen"];
   const attrs=[...rootAttrs,"data-op-panel-open","oneplane-url-hold","oneplane-drag-hold","oneplane-startup-hold","oneplane-hub-hold","oneplane-tab-menu-hold","oneplane-home-hold","oneplane-workspace-hold","oneplane-download-hold","zen-has-hover","has-popup-menu","zen-compact-mode-active","data-ready","data-op-overflow-row","data-op-adaptive-compact","data-op-dragging","data-op-inline-drag","data-op-lane-drag","data-op-group-pull","data-op-live-drag","data-op-vanishing-home","data-op-vanishing-presentation","data-op-vanishing-ghost","data-op-vanishing-tail-source","data-op-drag-commit","data-op-url-phase","data-op-home-open","data-op-lane-ghost","data-op-magnetic-pull","data-op-magnetic-source","data-op-detached","data-op-pulling","data-op-drag-follow","data-op-reinsert","data-zr-workspace-geometry","data-zr-workspace-motion","data-zr-center-card","data-zr-workspace-height-motion","data-zr-workspace-surface","data-zr-workspace-page","data-zr-home-covered","data-zr-startup-effect","data-zr-close-effect","hidden","collapsed","open","focused"];
@@ -449,6 +513,8 @@
   }
   function frameSummary(){const frame={count:gaps.length,max:gaps.length?round(Math.max(...gaps)):null,over25:gaps.filter(v=>v>25).length};gaps=[];return frame;}
   function snapshot(){
+    const perfDone=beginSpan("diagnostics-snapshot");
+    try{
     // The cold start itself is the workload under investigation. Don't
     // force dozens of style/layout reads or animation enumerations mid-run.
     // Keep the frame-gap stream and resume full geometry on handoff.
@@ -487,10 +553,23 @@
     previousMetrics=metrics;
     const bookmarkFlow=root.hasAttribute("data-zr-closing")?win.__nocturneCenterMotion?.bookmarkPlaybackSample?.():null;
     return {root:attrState(root,rootAttrs),counts,frame,full,metrics:delta,...(bookmarkFlow?{bookmarkFlow}:{})};
+    }finally{perfDone?.();}
   }
-  function frameTick(t){raf=0;if(dead||quiescing||!enabled()||now()>until)return;if(frameLast&&gaps.length<300)gaps.push(t-frameLast);frameLast=t;raf=win.requestAnimationFrame(frameTick);}
-  function sample(){timer=0;if(dead||quiescing||!enabled()||now()>until){frameLast=0;return;}record("sample",snapshot);timer=win.setTimeout(sample,180);}
-  function arm(ms=1600){if(dead||quiescing||!enabled())return;until=Math.max(until,now()+Math.min(3000,Math.max(100,ms)));if(!timer)timer=win.setTimeout(sample,50);if(!raf){frameLast=0;raf=win.requestAnimationFrame(frameTick);}}
+  function frameTick(t){
+    raf=0;if(dead||quiescing||!enabled())return;
+    const end=now();
+    if(frameCallbackAt!==null){
+      const delta=t-frameLast;
+      if(gaps.length<300&&delta>=0)gaps.push(delta);
+      // A stall can carry the callback beyond the armed interval.
+      if(delta>=40)reportGap("perf.frame-gap",frameCallbackAt,end,delta);
+    }
+    frameLast=t;frameCallbackAt=end;
+    if(end<=until)raf=win.requestAnimationFrame(frameTick);
+    else{frameLast=0;frameCallbackAt=null;}
+  }
+  function sample(){timer=0;if(dead||quiescing||!enabled()||now()>until){if(!raf){frameLast=0;frameCallbackAt=null;}return;}record("sample",snapshot);timer=win.setTimeout(sample,180);}
+  function arm(ms=1600){if(dead||quiescing||!enabled())return;refreshHeartbeat();until=Math.max(until,now()+Math.min(3000,Math.max(100,ms)));if(!timer)timer=win.setTimeout(sample,50);if(!raf){frameLast=0;frameCallbackAt=null;raf=win.requestAnimationFrame(frameTick);}}
   function listen(target,type,fn){const guarded=(...args)=>{if(!dead&&!quiescing)fn(...args);};target.addEventListener(type,guarded,true);removers.push(()=>target.removeEventListener(type,guarded,true));}
   function bindNative(){
     const tc=win.gBrowser?.tabContainer;if(!tc||nativeContainer===tc)return;nativeContainer=tc;
@@ -501,6 +580,7 @@
     quiescing=true;
     let failed=0;
     const release=fn=>{try{fn();}catch{failed++;}};
+    release(stopHeartbeat);frameCallbackAt=null;recentSpans.length=0;
     release(()=>observer?.disconnect());observer=null;
     for(const off of removers.splice(0))release(off);
     if(timer)release(()=>win.clearTimeout(timer));if(writeTimer)release(()=>win.clearTimeout(writeTimer));if(raf)release(()=>win.cancelAnimationFrame(raf));
@@ -555,7 +635,7 @@
     const own=target=>target===win||target===doc;
     return own(event?.target)&&(!event.originalTarget||own(event.originalTarget));
   }
-  const api={version:VERSION,fileName,dump,flush,dispose,requestDispose,claimLayout,mark:label=>{if(typeof label!=="string"||!MARK_LABEL.test(label))return false;record("user.mark",{label},{sample:2500,flush:true});return true;}};
+  const api={version:VERSION,fileName,dump,flush,dispose,requestDispose,claimLayout,beginSpan,mark:label=>{if(typeof label!=="string"||!MARK_LABEL.test(label))return false;record("user.mark",{label},{sample:2500,flush:true});return true;}};
   win.__nocturneDiagnostics=api;win.__nocturneTrace=record;
   const earlyBoot=win.__nocturneEarlyBoot;
   try{
@@ -563,19 +643,30 @@
     win.addUnloadListener(()=>{try{earlyBoot?.cleanup?.();}finally{requestDispose();}});
     observer=new win.MutationObserver(records=>{
       if(dead||quiescing||!enabled())return;
+      const perfDone=beginSpan("diagnostics-observer",records.length);
+      try{
       const changes=[];for(const r of records){const key=r.target===root?"root":[...nodes].find(x=>x[1]===r.target)?.[0];if(key){const value=r.target.getAttribute(r.attributeName),cache=changedAttrs.get(r.target)||new Map();if(cache.has(r.attributeName)&&cache.get(r.attributeName)===value)continue;cache.set(r.attributeName,value);changedAttrs.set(r.target,cache);changes.push({node:key,attr:r.attributeName,value});}}
       if(changes.length)record("chrome.attributes",()=>changes);
+      }finally{perfDone?.();}
     });
     observer.observe(root,{attributes:true,attributeFilter:rootAttrs});
     for(const type of ["OnePlane:StartupState","ZenRefined:WorkspaceTransition","ZenWorkspaceDataChanged","ZenCompactMode:Toggled","ZenCompactMode:LayoutUpdate","OnePlane:DownloadHostChanged","ZenViewSplitter:SplitViewActivated","ZenViewSplitter:SplitViewDeactivated","sizemodechange","resize","activate","deactivate","beforecustomization","aftercustomization"]){
-      listen(win,type,()=>{if(!enabled())return;bindNative();observeTargets();record("event."+type,()=>({phase:attrState(root,rootAttrs),size:[win.innerWidth,win.innerHeight]}),{sample:2000,throttle:70});});
+      listen(win,type,()=>{
+        if(type==="deactivate"||type==="activate"){stopHeartbeat();frameCallbackAt=null;}
+        if(!enabled())return;
+        bindNative();observeTargets();record("event."+type,()=>({phase:attrState(root,rootAttrs),size:[win.innerWidth,win.innerHeight]}),{sample:2000,throttle:70});
+        if(type==="deactivate"){stopHeartbeat();frameCallbackAt=null;}else if(type==="activate")refreshHeartbeat();
+      });
     }
     for(const type of ["beforeunload","pagehide","unload"])listen(win,type,event=>{
       if(!windowEvent(event))return;
       record("window."+type,()=>({phase:attrState(root,rootAttrs),closed:win.closed}),{flush:true});
       if(type==="unload")requestDispose(true);
     });
-    bindNative();observeTargets();
+    if(typeof doc.addEventListener==="function")listen(doc,"visibilitychange",()=>{
+      frameCallbackAt=null;refreshHeartbeat();
+    });
+    bindNative();observeTargets();refreshHeartbeat();
     record("diagnostics.ready",()=>({version:VERSION,writer:writerMode,paintCount:win.windowUtils?.paintCount,delayed:!!win.gBrowserInit?.delayedStartupFinished,size:[win.innerWidth,win.innerHeight],private:privateWindow(),reducedMotion:!!win.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,reducedTransparency:!!win.matchMedia?.("(prefers-reduced-transparency: reduce)")?.matches,motionEnabled:Services.prefs.getBoolPref("zen.nocturne.motion.enabled",true),fullscreenAnimationDisabled:Services.prefs.getBoolPref("zen.nocturne.fullscreen.disable-animation",true),fullscreenEnterZero:Services.prefs.getStringPref?.("full-screen-api.transition-duration.enter","") === "0 0",fullscreenLeaveZero:Services.prefs.getStringPref?.("full-screen-api.transition-duration.leave","") === "0 0",homeTransparent:Services.prefs.getBoolPref("zen.nocturne.home.transparent",true),directAlpha:Services.prefs.getBoolPref("zen.nocturne.home.direct-alpha",false),homeTintOpacity:Services.prefs.getIntPref?.("zen.nocturne.home.tint-opacity",65)??65,nativeMica:!!win.matchMedia?.("(-moz-windows-mica)")?.matches,windowTransparency:Services.prefs.getBoolPref("widget.transparent-windows",false),windowsMica:Services.prefs.getBoolPref("widget.windows.mica",false),linuxTransparency:Services.prefs.getBoolPref("zen.widget.linux.transparency",false),macVibrancy:Services.prefs.getBoolPref("zen.widget.macos.window-vibrancy",false)}),{sample:6000,flush:true});
     const early=win.__nocturneEarlyTrace||[];delete win.__nocturneEarlyTrace;
     for(const item of early)record(item.event,()=>({earlyAt:item.t,...item.data}),{sample:2000});
@@ -2656,11 +2747,14 @@ function acquireZenHome(win, services) {
     }catch{return false;}
   }
   function ensurePrimaryHome(){
+    const perfDone=typeof win!=="undefined"?win.__nocturneDiagnostics?.beginSpan?.("home-ensure",undefined):undefined;
+    try{
     typeof win!=="undefined"&&win.__nocturneTrace?.("home.ensure",()=>(null),{sample:1800});
     if(open||switching||!allowed()||win.__oneplaneWorkspaceProjection||
        root.getAttribute("data-op-startup-ready")==="pending"||
        nativeSearchOpen(win.gURLBar)||!isHomePlaceholder(browser.selectedTab))return false;
     return show();
+    }finally{perfDone?.();}
   }
   function leaveHome(focus=false){
     if(!open)return false;
@@ -2670,6 +2764,8 @@ function acquireZenHome(win, services) {
     close(focus);return true;
   }
   function onSelectedTab(){
+    const perfDone=typeof win!=="undefined"?win.__nocturneDiagnostics?.beginSpan?.("home-select",undefined):undefined;
+    try{
     typeof win!=="undefined"&&win.__nocturneTrace?.("home.selected",()=>({open}),{sample:1800});
     nativeCancelTab=null;
     if(searchToken?.liveReturn&&searchToken.tab!==browser.selectedTab)finishSearchVisual();
@@ -2677,6 +2773,7 @@ function acquireZenHome(win, services) {
     if(isHomePlaceholder(browser.selectedTab)){
       if(open)homeOnPlaceholder=true;else ensurePrimaryHome();
     }else if(browser.selectedTab)close();
+    }finally{perfDone?.();}
   }
   function restore(){if(!covered)return;covered=false;panels.removeAttribute("data-zr-home-covered");if(!oldInert)panels.removeAttribute("inert");host.removeAttribute("data-zr-home-host");}
   let startupRun=null,startupIconSources=new WeakMap();
@@ -3310,6 +3407,8 @@ function acquireZenHome(win, services) {
     else settleNativeSearch("native-event");
   }
   function observeSearch(){
+    const perfDone=typeof win!=="undefined"?win.__nocturneDiagnostics?.beginSpan?.("home-search-observer",undefined):undefined;
+    try{
     if(!searchToken||!searchBar){
       if(!open&&nativeCancelTab&&nativeCancelTab===browser.selectedTab&&!nativeSearchOpen(win.gURLBar)){
         nativeCancelTab=null;ensurePrimaryHome();
@@ -3325,6 +3424,7 @@ function acquireZenHome(win, services) {
       return;
     }
     if(!nativeSearchOpen(searchBar))settleNativeSearch("native-observer");
+    }finally{perfDone?.();}
   }
   function move(id,targetId){
     const items=load(),from=items.findIndex(x=>x.id===id),to=items.findIndex(x=>x.id===targetId);
@@ -3454,6 +3554,8 @@ function acquireZenHome(win, services) {
     return requestWorkspaceSwitch(win,manager,id,"home",()=>!dead&&win.gZenWorkspaces===manager);
   }
   function render(){
+    const perfDone=typeof win!=="undefined"?win.__nocturneDiagnostics?.beginSpan?.("home-render",undefined):undefined;
+    try{
     if(!open||dead||searchToken)return;
     // Explicit interaction may replace the children immediately. Passive
     // updates use refreshHomeStructure and coalesce under the startup lease.
@@ -3524,6 +3626,7 @@ function acquireZenHome(win, services) {
     const grid=content.querySelector(".zh-recommendations");
     if(grid)pinScrollTop=restorePinScroll(grid,pinScrollTop);
     pendingWatch?.refresh();
+    }finally{perfDone?.();}
   }
   function show(startup=false){
     typeof win!=="undefined"&&win.__nocturneTrace?.("home.show",()=>({startup,open}),{sample:1800});
@@ -3621,9 +3724,12 @@ function acquireZenHome(win, services) {
       }
       if(open&&e.key==="Escape"&&!searchActive()){e.preventDefault();e.stopPropagation();if(adding&&pinCustom){pinCustom=false;render();content.querySelector(".zh-suggestion, .zh-custom-link")?.focus({preventScroll:true});}else if(adding){leavePinPicker();}else if(editing){editing=false;render();}else content.querySelector(".zh-search")?.focus({preventScroll:true});}},true);
     listen(win,"pointerdown",onSearchPointerDown,true);
-    const stateObserver=new win.MutationObserver(()=>{
+    const stateObserver=new win.MutationObserver((records)=>{
+      const perfDone=typeof win!=="undefined"?win.__nocturneDiagnostics?.beginSpan?.("home-state-observer",records?.length):undefined;
+      try{
       if(panel.hasAttribute("data-zh-startup")&&!root.hasAttribute("data-zr-startup-phase")&&!root.hasAttribute("data-zr-center-pending"))finishStartupHome();
       if(open&&!allowed())close();else if(!open)ensurePrimaryHome();
+      }finally{perfDone?.();}
     });
     stateObserver.observe(root,{attributes:true,attributeFilter:["customizing","inDOMFullscreen","inFullscreen","popup-window","data-op-startup-ready","data-zr-startup-phase","data-zr-center-pending"]});cleanups.push(()=>stateObserver.disconnect());
     listen(win,"unload",destroy,{once:true});
@@ -4838,6 +4944,8 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
     addressPhaseTimer=timer;
   }
   function beginAddressPhase(name,from,to,duration,layoutWidth=Math.max(from.width,to.width)){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("address-phase",undefined):undefined;
+    try{
     typeof window!=="undefined"&&window.__nocturneTrace?.("address.begin",()=>({phase:name,fromWidth:from.width,toWidth:to.width,duration,layoutWidth}),{sample:1800});
     // Cancel only after sampling the previous visual position. Keep
     // the native editor, selection, results and popup anchors intact.
@@ -4923,6 +5031,7 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
       try{window.__nocturneTrace?.("address.phase.error",{name:error?.name},{flush:true});}catch{}
       finishAddressPhase(a,"setup-failed");
     }
+    }finally{perfDone?.();}
   }
   function updateAddressAnimation() {
     const bar = addressBar();
@@ -4971,14 +5080,19 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
     return true;
   }
   function onAddressMutation() {
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("address-mutation",undefined):undefined;
+    try{
     if (dead) return;
     retireBlockedNativeTabDrag("address-phase");
     retireIncomingDrag();
     updateAddressAnimation();
     reconcileTabCascade();
     if(!addressTransition&&!addressSettling&&!nativeInlineOpen(addressBar()))alignAddressStart();
+    }finally{perfDone?.();}
   }
   function onAddressInput(event) {
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("address-input",undefined):undefined;
+    try{
     if(event?.isTrusted && (event.type==="pointerdown" || event.type==="input") && restoreSearchTimer)
       cancelStartupSearchRestore("native-address-input");
     // Typing or clicking the real input during closing reverses the close.
@@ -4990,6 +5104,7 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
     // beginAddressPhase retires the exact old settling owner.
     const widths=addressWidths(),to={width:widths.expanded,reveal:1};
     beginAddressPhase("opening",from,to,addressWaveDuration(from,to,widths,ADDRESS_WAVE_OPEN));
+    }finally{perfDone?.();}
   }
   function alignAddressStart() {
     if (addressFrame) return;
@@ -7749,9 +7864,12 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
     catch{return "off";}
   }
   function paintContour(force=false,prehover=false,rows=null){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("contour-paint",undefined):undefined;
+    try{
     if(contourPainting)return false;
     contourPainting=true;
     try{return paintContourNow(force,prehover,rows);}finally{contourPainting=false;}
+    }finally{perfDone?.();}
   }
   function contourWriteAllowed(force){
     return !dead&&!!toolbarWrapper&&hoverSupported()&&!restingGeometryBlocked()&&!root.hasAttribute("data-zr-closing")&&!root.hasAttribute("data-zr-center-motion")&&!root.hasAttribute("data-op-bookmark-wave")&&!document.getElementById("PlacesToolbarItems")?.hasAttribute("data-zr-fold-bookmarks")&&
@@ -7990,6 +8108,8 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
       row.hasAttribute("data-op-live-drag")||row.hasAttribute("data-op-magnetic-pull")||cascadeState==="hiding"||cascadeState==="showing";
   }
   function centerToolbar(){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("geometry-center",undefined):undefined;
+    try{
     if(centering||!geometryWriteAllowed())return false;
     centering=true;
     const order=stripOrderSnapshot;
@@ -8113,6 +8233,7 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
       if(!accepted&&committedStripPlacement?.order===order)committedStripPlacement=null;
       centering=false;
     }
+    }finally{perfDone?.();}
   }
   // Read actual resting rows only after centering/partition writes.
   // This snapshot is scoped to one synchronous pass, not a cross-frame cache.
@@ -8124,6 +8245,8 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
     return !dead&&hoverSupported()&&!!toolbarWrapper&&!root.hasAttribute("data-zr-closing")&&!root.hasAttribute("data-zr-center-motion")&&!restingGeometryBlocked();
   }
   function measureToolbarGeometry(force=false,center=true){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("geometry-measure",undefined):undefined;
+    try{
     if(!geometryWriteAllowed())return null;
     if(center&&!centerToolbar()&&force)return null;
     if(!geometryWriteAllowed())return null;
@@ -8151,6 +8274,7 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
     }
     adaptiveHeightDirty=false;
     return {rows,changed};
+    }finally{perfDone?.();}
   }
   function armGeometry(){
     if(dead||!geometryDirty||geometryFrame||geometryRunning)return;
@@ -8176,6 +8300,8 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
     queueGeometry(GEOMETRY_HEIGHT|GEOMETRY_CONTOUR);
   }
   function flushGeometry(now,ticket){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("geometry-flush",undefined):undefined;
+    try{
     if(ticket!==geometryTicket)return;
     geometryFrame=0;
     if(dead){geometryDirty=0;return;}
@@ -8196,6 +8322,7 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
       geometryRunning=false;
       armGeometry();
     }
+    }finally{perfDone?.();}
   }
   function cancelGeometry(){
     geometryTicket++;
@@ -8281,6 +8408,8 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
     return now<until?{open:true,wait:until-now,closeSince:since}:{open:false,wait:0,closeSince:null};
   }
   function reconcilePanel(){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("panel-reconcile",undefined):undefined;
+    try{
     if(panelTimer)window.clearTimeout(panelTimer);
     panelTimer=0;
     if(!toolbarWrapper)return;
@@ -8306,6 +8435,7 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
       else clearTabHover(true);
     }
     if(state.wait>0)panelTimer=window.setTimeout(reconcilePanel,Math.ceil(state.wait)+1);
+    }finally{perfDone?.();}
   }
   function onWorkspaceMotion(){
     typeof window!=="undefined"&&window.__nocturneTrace?.("panel.workspace.motion",()=>({phase:root.getAttribute('data-zr-workspace-phase')}),{sample:1800});
@@ -8404,6 +8534,8 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
   // toolbar without a new pointer movement. Reconcile the current layout
   // and stale visual state, never synthesize a window move.
   function onWindowGeometryChanged(){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("window-resize",undefined):undefined;
+    try{
     if(dead)return;
     checkCenterGeometry("window");
     if(dead)return;
@@ -8426,6 +8558,7 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
     onCompactChanged();
     schedule();
     window.requestAnimationFrame(revealSelectedInStrip);
+    }finally{perfDone?.();}
   }
   function onCompactChanged() {
     retireChangedDragChromeFrame("compact-mode");
@@ -11423,6 +11556,8 @@ function vanishingHomeEase(progress) {
     try{syncNow();}finally{syncing=false;}
   }
   function syncNow(){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("tabs-sync",undefined):undefined;
+    try{
     // Retire stale native gesture before the mirror can remove/reparent the
     // OS drag source, including a delayed Center/Workspace reconciliation.
     retireChangedNativeDragTopology("projection-sync");
@@ -11561,6 +11696,7 @@ function vanishingHomeEase(progress) {
     typeof window!=="undefined"&&window.__nocturneTrace?.("tabs.sync",()=>({native:tabs.length,mirror:visualTabs.length,groups:groups.length,entries:entries.size,overflow:row.hasAttribute('data-op-overflow-row'),homeOpen,phase:root.getAttribute('data-zr-workspace-phase')}),{throttle:120,sample:1200});
     scheduleGeometry();
     if(selectedRevealPending&&!restingGeometryBlocked()&&cascadeState==="idle")window.requestAnimationFrame(revealSelectedInStrip);
+    }finally{perfDone?.();}
   }
 
   function schedule() {
@@ -11573,6 +11709,8 @@ function vanishingHomeEase(progress) {
   }
   let selectedRevealPending=false;
   function revealSelectedInStrip(){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("tabs-reveal",undefined):undefined;
+    try{
     if(dead)return;
     if(restingGeometryBlocked()||cascadeState!=="idle"||root.hasAttribute("data-zr-center-motion")){selectedRevealPending=true;return;}
     selectedRevealPending=false;
@@ -11587,8 +11725,11 @@ function vanishingHomeEase(progress) {
       if(viewport===bottomLane)cancelOverflowMotion();
       viewport.scrollLeft+=delta;
     }
+    }finally{perfDone?.();}
   }
   function onSelect() {
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("tabs-select",undefined):undefined;
+    try{
     retireChangedNativeDragTopology("native-tab-select");
     if(restoreSearchTimer)cancelStartupSearchRestore("native-tab-select");
     typeof window!=="undefined"&&window.__nocturneTrace?.("tabs.select",()=>({home:row.hasAttribute('data-op-home-open'),phase:root.getAttribute('data-zr-workspace-phase'),overflow:row.hasAttribute('data-op-overflow-row')}),{sample:1800});
@@ -11600,12 +11741,16 @@ function vanishingHomeEase(progress) {
     schedule();
     alignAddressStart();
     window.requestAnimationFrame(revealSelectedInStrip);
+    }finally{perfDone?.();}
   }
   function onTabOpenOrClose(){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("tabs-change",undefined):undefined;
+    try{
     retireChangedNativeDragTopology("native-tab-change");
     if(restoreSearchTimer)cancelStartupSearchRestore("native-tab-change");
     guardPanelSwitch();
     schedule();
+    }finally{perfDone?.();}
   }
   function onNativeIconChanged(event){
     schedule();
@@ -11622,15 +11767,23 @@ function vanishingHomeEase(progress) {
     schedule();
   }
   const events = ["SSTabRestoring", "SSTabRestored", "TabOpen", "TabClose", "TabMove", "TabAttrModified", "TabPinned", "TabUnpinned", "TabShow", "TabHide", "TabBrowserInserted", "TabBrowserDiscarded", "ZenTabRemovedFromSplit"];
-  const tabObserver = new MutationObserver(()=>{
+  const tabObserver = new MutationObserver((records)=>{
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("tabs-observer",records?.length):undefined;
+    try{
     retireChangedNativeDragTopology("native-tab-observer");
     schedule();
+    }finally{perfDone?.();}
   });
-  const workspaceObserver = new MutationObserver(()=>{
+  const workspaceObserver = new MutationObserver((records)=>{
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("workspace-observer",records?.length):undefined;
+    try{
     retireChangedNativeDragTopology("native-workspace-observer");
     schedule();
+    }finally{perfDone?.();}
   });
-  const toolbarObserver = new MutationObserver(() => {
+  const toolbarObserver = new MutationObserver((records)=> {
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("toolbar-observer",records?.length):undefined;
+    try{
     if(dead)return;
     retireChangedDragChromeFrame("toolbar-children");
     retireIncomingDrag();
@@ -11642,6 +11795,7 @@ function vanishingHomeEase(progress) {
     movePageActions();
     const centered=centerToolbar();
     observeGeometry(centered);
+    }finally{perfDone?.();}
   });
 
   function destroy() {
@@ -11858,7 +12012,9 @@ function vanishingHomeEase(progress) {
       workspaceObserver.observe(wrapper, { subtree: true, childList: true, attributes: true, attributeFilter: ["active", "hidden"] });
     }
     toolbarObserver.observe(target, { childList: true });
-    geometryObserver = new ResizeObserver(()=>{
+    geometryObserver = new ResizeObserver((records)=>{
+      const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("geometry-observer",records?.length):undefined;
+      try{
       checkCenterGeometry("resize-observer");
       if(dead)return;
       retireChangedDragChromeFrame("native-edge-resize");
@@ -11866,6 +12022,7 @@ function vanishingHomeEase(progress) {
       // ResizeObserver delivery occurs before paint. Compensate edge
       // width changes now rather than a frame later.
       scheduleMeasuredGeometry(centerToolbar());
+      }finally{perfDone?.();}
     });
     observeGeometry();
     if(bookmarks&&!surface.hasAttribute("data-op-material-flat")){

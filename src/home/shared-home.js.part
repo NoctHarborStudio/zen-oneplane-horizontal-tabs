@@ -315,11 +315,14 @@ function acquireZenHome(win, services) {
     }catch{return false;}
   }
   function ensurePrimaryHome(){
+    const perfDone=typeof win!=="undefined"?win.__nocturneDiagnostics?.beginSpan?.("home-ensure",undefined):undefined;
+    try{
     typeof win!=="undefined"&&win.__nocturneTrace?.("home.ensure",()=>(null),{sample:1800});
     if(open||switching||!allowed()||win.__oneplaneWorkspaceProjection||
        root.getAttribute("data-op-startup-ready")==="pending"||
        nativeSearchOpen(win.gURLBar)||!isHomePlaceholder(browser.selectedTab))return false;
     return show();
+    }finally{perfDone?.();}
   }
   function leaveHome(focus=false){
     if(!open)return false;
@@ -329,6 +332,8 @@ function acquireZenHome(win, services) {
     close(focus);return true;
   }
   function onSelectedTab(){
+    const perfDone=typeof win!=="undefined"?win.__nocturneDiagnostics?.beginSpan?.("home-select",undefined):undefined;
+    try{
     typeof win!=="undefined"&&win.__nocturneTrace?.("home.selected",()=>({open}),{sample:1800});
     nativeCancelTab=null;
     if(searchToken?.liveReturn&&searchToken.tab!==browser.selectedTab)finishSearchVisual();
@@ -336,6 +341,7 @@ function acquireZenHome(win, services) {
     if(isHomePlaceholder(browser.selectedTab)){
       if(open)homeOnPlaceholder=true;else ensurePrimaryHome();
     }else if(browser.selectedTab)close();
+    }finally{perfDone?.();}
   }
   function restore(){if(!covered)return;covered=false;panels.removeAttribute("data-zr-home-covered");if(!oldInert)panels.removeAttribute("inert");host.removeAttribute("data-zr-home-host");}
   let startupRun=null,startupIconSources=new WeakMap();
@@ -969,6 +975,8 @@ function acquireZenHome(win, services) {
     else settleNativeSearch("native-event");
   }
   function observeSearch(){
+    const perfDone=typeof win!=="undefined"?win.__nocturneDiagnostics?.beginSpan?.("home-search-observer",undefined):undefined;
+    try{
     if(!searchToken||!searchBar){
       if(!open&&nativeCancelTab&&nativeCancelTab===browser.selectedTab&&!nativeSearchOpen(win.gURLBar)){
         nativeCancelTab=null;ensurePrimaryHome();
@@ -984,6 +992,7 @@ function acquireZenHome(win, services) {
       return;
     }
     if(!nativeSearchOpen(searchBar))settleNativeSearch("native-observer");
+    }finally{perfDone?.();}
   }
   function move(id,targetId){
     const items=load(),from=items.findIndex(x=>x.id===id),to=items.findIndex(x=>x.id===targetId);
@@ -1113,6 +1122,8 @@ function acquireZenHome(win, services) {
     return requestWorkspaceSwitch(win,manager,id,"home",()=>!dead&&win.gZenWorkspaces===manager);
   }
   function render(){
+    const perfDone=typeof win!=="undefined"?win.__nocturneDiagnostics?.beginSpan?.("home-render",undefined):undefined;
+    try{
     if(!open||dead||searchToken)return;
     // Explicit interaction may replace the children immediately. Passive
     // updates use refreshHomeStructure and coalesce under the startup lease.
@@ -1183,6 +1194,7 @@ function acquireZenHome(win, services) {
     const grid=content.querySelector(".zh-recommendations");
     if(grid)pinScrollTop=restorePinScroll(grid,pinScrollTop);
     pendingWatch?.refresh();
+    }finally{perfDone?.();}
   }
   function show(startup=false){
     typeof win!=="undefined"&&win.__nocturneTrace?.("home.show",()=>({startup,open}),{sample:1800});
@@ -1280,9 +1292,12 @@ function acquireZenHome(win, services) {
       }
       if(open&&e.key==="Escape"&&!searchActive()){e.preventDefault();e.stopPropagation();if(adding&&pinCustom){pinCustom=false;render();content.querySelector(".zh-suggestion, .zh-custom-link")?.focus({preventScroll:true});}else if(adding){leavePinPicker();}else if(editing){editing=false;render();}else content.querySelector(".zh-search")?.focus({preventScroll:true});}},true);
     listen(win,"pointerdown",onSearchPointerDown,true);
-    const stateObserver=new win.MutationObserver(()=>{
+    const stateObserver=new win.MutationObserver((records)=>{
+      const perfDone=typeof win!=="undefined"?win.__nocturneDiagnostics?.beginSpan?.("home-state-observer",records?.length):undefined;
+      try{
       if(panel.hasAttribute("data-zh-startup")&&!root.hasAttribute("data-zr-startup-phase")&&!root.hasAttribute("data-zr-center-pending"))finishStartupHome();
       if(open&&!allowed())close();else if(!open)ensurePrimaryHome();
+      }finally{perfDone?.();}
     });
     stateObserver.observe(root,{attributes:true,attributeFilter:["customizing","inDOMFullscreen","inFullscreen","popup-window","data-op-startup-ready","data-zr-startup-phase","data-zr-center-pending"]});cleanups.push(()=>stateObserver.disconnect());
     listen(win,"unload",destroy,{once:true});

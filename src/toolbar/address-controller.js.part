@@ -87,6 +87,8 @@
     addressPhaseTimer=timer;
   }
   function beginAddressPhase(name,from,to,duration,layoutWidth=Math.max(from.width,to.width)){
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("address-phase",undefined):undefined;
+    try{
     typeof window!=="undefined"&&window.__nocturneTrace?.("address.begin",()=>({phase:name,fromWidth:from.width,toWidth:to.width,duration,layoutWidth}),{sample:1800});
     // Cancel only after sampling the previous visual position. Keep
     // the native editor, selection, results and popup anchors intact.
@@ -172,6 +174,7 @@
       try{window.__nocturneTrace?.("address.phase.error",{name:error?.name},{flush:true});}catch{}
       finishAddressPhase(a,"setup-failed");
     }
+    }finally{perfDone?.();}
   }
   function updateAddressAnimation() {
     const bar = addressBar();
@@ -220,14 +223,19 @@
     return true;
   }
   function onAddressMutation() {
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("address-mutation",undefined):undefined;
+    try{
     if (dead) return;
     retireBlockedNativeTabDrag("address-phase");
     retireIncomingDrag();
     updateAddressAnimation();
     reconcileTabCascade();
     if(!addressTransition&&!addressSettling&&!nativeInlineOpen(addressBar()))alignAddressStart();
+    }finally{perfDone?.();}
   }
   function onAddressInput(event) {
+    const perfDone=typeof window!=="undefined"?window.__nocturneDiagnostics?.beginSpan?.("address-input",undefined):undefined;
+    try{
     if(event?.isTrusted && (event.type==="pointerdown" || event.type==="input") && restoreSearchTimer)
       cancelStartupSearchRestore("native-address-input");
     // Typing or clicking the real input during closing reverses the close.
@@ -239,6 +247,7 @@
     // beginAddressPhase retires the exact old settling owner.
     const widths=addressWidths(),to={width:widths.expanded,reveal:1};
     beginAddressPhase("opening",from,to,addressWaveDuration(from,to,widths,ADDRESS_WAVE_OPEN));
+    }finally{perfDone?.();}
   }
   function alignAddressStart() {
     if (addressFrame) return;

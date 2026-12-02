@@ -5,10 +5,11 @@ import {nocturneErrorClass} from "../src/core/error-class.mjs";
 import {readFileSync} from "node:fs";
 const version=JSON.parse(readFileSync(new URL("../theme.json",import.meta.url),"utf8")).version;
 const source=readFileSync(new URL("../src/core/diagnostics.js.part",import.meta.url),"utf8");
-function fixture({isPrivate=false,on=true,prior=null,failWrite=false,writeHook=()=>{},removeFails=false,standalone=false,shared=null,anchor=null,peers=[]}={}){
+function fixture({isPrivate=false,on=true,prior=null,failWrite=false,writeHook=()=>{},removeFails=false,standalone=false,shared=null,anchor=null,peers=[],focused=null}={}){
  let time=0,serial=0,enabled=on,unload;const timers=new Map(),frames=new Map(),logs=[],writes=[],listeners=new Map();
  const attrs=new Map(),root={hasAttribute:k=>attrs.has(k),getAttribute:k=>attrs.get(k)??null};
  const doc={documentElement:root,getElementById:()=>null,querySelector:()=>null,querySelectorAll:()=>[]};
+ if(focused!==null)doc.hasFocus=()=>focused;
  const win={performance:{now:()=>time},innerWidth:1200,innerHeight:800,PrivateBrowsingUtils:{isWindowPrivate:()=>isPrivate},console:{info:s=>logs.push(s),warn:s=>logs.push(s)},addUnloadListener(fn){unload=fn;},
  MutationObserver:class{observe(){}disconnect(){}},addEventListener(k,f){listeners.set(k,f);},removeEventListener(k){if(removeFails)throw Error("injected remove failure");listeners.delete(k);},
  setTimeout(f,ms){const id=++serial;timers.set(id,{f,ms});return id;},clearTimeout:id=>timers.delete(id),requestAnimationFrame(f){const id=++serial;frames.set(id,f);return id;},cancelAnimationFrame:id=>frames.delete(id),
@@ -821,4 +822,42 @@ test("NC4-089-R7c-P4 display Console geometry obeys diagnostics opt-out and fini
   assert.ok(!JSON.stringify(logs).includes("PrivateAccount99"));
   assert.ok(!JSON.stringify(logs).includes("private.example"));
   assert.ok(!JSON.stringify(logs).includes("secret-workspace-token"));
+});
+
+test("random stalls preserve exact active gap and completed overlapping scope",()=>{
+ const f=fixture(),runFrame=t=>{const [id,fn]=f.frames.entries().next().value;f.frames.delete(id);f.setTime(t);fn(t);};
+ runFrame(10);f.setTime(12);const finish=f.api.beginSpan("tabs-sync",3);f.setTime(150);finish();finish();runFrame(160);
+ const data=JSON.parse(f.api.dump()),gap=data.stalls.at(-1);
+ assert.equal(gap.event,"perf.frame-gap");assert.equal(gap.data.ms,150);assert.equal(gap.data.start,10);assert.equal(gap.data.end,160);
+ assert.ok(gap.data.spans.some(x=>x.owner==="tabs-sync"&&x.ms===138&&x.count===3));
+ assert.equal(data.events.filter(x=>x.event==="perf.span"&&x.data.owner==="tabs-sync").length,1);
+ assert.equal(f.api.beginSpan("secret-value"),undefined);
+ f.api.dispose();
+});
+test("active frame gap crossing the sample deadline is recorded",()=>{
+ const f=fixture(),runFrame=t=>{const [id,fn]=f.frames.entries().next().value;f.frames.delete(id);f.setTime(t);fn(t);};
+ runFrame(2900);runFrame(3250);
+ assert.equal(JSON.parse(f.api.dump()).stalls.at(-1).data.ms,350);assert.equal(f.frames.size,0);
+ f.api.dispose();
+});
+test("foreground heartbeat catches idle delay, never runs privately, stops on disposal",()=>{
+ const f=fixture({focused:true}),pair=[...f.timers].find(([,x])=>x.ms===250);
+ assert.ok(pair);f.timers.delete(pair[0]);f.setTime(425);pair[1].f();
+ const gap=JSON.parse(f.api.dump()).stalls.at(-1);
+ assert.equal(gap.event,"perf.event-loop-gap");assert.equal(gap.data.ms,175);assert.equal(gap.data.start,250);
+ f.api.dispose();assert.equal(f.timers.size,0);
+ const p=fixture({focused:true,isPrivate:true});assert.ok(![...p.timers.values()].some(x=>x.ms===250));p.api.dispose();
+});
+test("severe stall archive stays bounded independently of ordinary event ring",()=>{
+ const f=fixture(),runFrame=t=>{const [id,fn]=f.frames.entries().next().value;f.frames.delete(id);f.setTime(t);fn(t);};
+ runFrame(1);
+ for(let i=1;i<=40;i++){f.win.__nocturneTrace("test.arm",null,{sample:2000});runFrame(1+i*100);}
+ for(let i=0;i<3300;i++)f.win.__nocturneTrace("test.ring",{i});
+ const data=JSON.parse(f.api.dump());assert.equal(data.stalls.length,32);assert.equal(data.stallsDropped,8);
+ assert.ok(data.events.every(x=>x.event!=="perf.frame-gap"));f.api.dispose();
+});
+test("disabled recorder and stale span do not capture extra events",()=>{
+ const f=fixture(),end=f.api.beginSpan("geometry-center");f.disable();f.setTime(200);end();
+ assert.equal(f.api.beginSpan("geometry-center"),undefined);assert.ok(!JSON.parse(f.api.dump()).events.some(x=>x.event==="perf.span"));
+ f.api.dispose();assert.equal(f.timers.size,0);
 });

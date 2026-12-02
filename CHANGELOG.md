@@ -1,3 +1,7 @@
+## 0.3.0-preview.220 — Bounded random-stall diagnostics
+
+Measure synchronous tab, Home, geometry, contour, address, panel, observer and recorder work. Correlate slow animation callbacks and foreground event-loop delays with recent measured scopes; retain a separate bounded severe-stall archive. No intentional layout or animation changes. Root cause and native performance overhead remain unverified.
+
 ## 0.3.0-preview.219 — Layout startup admission hardening
 
 Remove the unused Compact Mode hideToolbar API and startup preference from mandatory admission. Skip unsupported native Library and content-frame enhancements without creating or overwriting their preferences; retain the required layout preference checks, existing backup, native mount and cleanup. Repair diagnostic/lifecycle fixture extraction and retain exact stage reporting. No animation or geometry changes. Native resolution of the reported fresh-profile failure remains unverified.
