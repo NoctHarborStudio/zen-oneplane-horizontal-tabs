@@ -1,7 +1,7 @@
 /* Nocturne preview.18 diagnostic recorder — read-only chrome telemetry.
  * No content, URLs, titles, input values or native identifiers. */
 (()=>{
-  const win=window,doc=document,root=doc.documentElement,VERSION="0.3.0-preview.220",PREF="zen.nocturne.diagnostics.enabled";
+  const win=window,doc=document,root=doc.documentElement,VERSION="0.3.0-preview.221",PREF="zen.nocturne.diagnostics.enabled";
   if(typeof win.addUnloadListener!=="function"||root.hasAttribute("popup-window"))return;
   try{win.__nocturneDiagnostics?.dispose?.();}catch{}
   const started=Date.now(),id=started.toString(36)+"-"+Math.random().toString(36).slice(2,8);
@@ -243,34 +243,51 @@
     let sessions=null,dir=null,running=false,cleaned=false;
     const pending=new Map();
     const MAX_FILE_BYTES=2000000,SESSION_BYTES=620000,STARTUP_BYTES=120000;
-    const bytes=value=>new TextEncoder().encode(value).length;
-    function trimEvents(s){
-      if(s.events.length<=1)return false;
-      const count=Math.min(s.events.length-1,Math.max(1,Math.ceil(s.events.length*.15)));
-      s.events.splice(0,count);s.dropped=(s.dropped||0)+count;return true;
+    const encoder=new TextEncoder(),bytes=value=>encoder.encode(value).length;
+    const OUTER_SESSION_BYTES=Math.floor((MAX_FILE_BYTES-1024)/3);
+    // Reuse immutable packed sessions of other windows; walk only the
+    // retained entries. Reserve counter space and verify final UTF-8 sizes.
+    const packedCache=new WeakMap();
+    function measure(value,indent=0){
+      const text=JSON.stringify(value,null,2);
+      const lines=1+(text.match(/\n/g)||[]).length;
+      return {size:bytes(text)+indent*lines,lines,text};
+    }
+    function packSession(original){
+      const cached=packedCache.get(original);if(cached)return cached;
+      const s={...original,startup:[],events:[]};
+      const archive=Array.isArray(original.startup)?original.startup:[];
+      let archiveBytes=2;
+      for(const item of archive){
+        const cost=measure(item,2).size+2;
+        if(archiveBytes+cost>STARTUP_BYTES)break;
+        archiveBytes+=cost;s.startup.push(item);
+      }
+      if(s.startup.length<archive.length)s.startupDropped=(s.startupDropped||0)+archive.length-s.startup.length;
+      const base=measure(s),outerBase=base.size+4*base.lines;
+      let inner=base.size+2+32,outer=outerBase+6+32;
+      let first=original.events.length;
+      while(first>0){
+        const cost=measure(original.events[first-1],4);
+        const nextInner=inner+cost.size+2,nextOuter=outer+cost.size+2+4*cost.lines;
+        if(nextInner>SESSION_BYTES||nextOuter>OUTER_SESSION_BYTES)break;
+        inner=nextInner;outer=nextOuter;first--;
+      }
+      s.events=original.events.slice(first);
+      if(first)s.dropped=(s.dropped||0)+first;
+      const final=measure(s);
+      const text=final.text.replace(/^/gm,"    ");
+      if(final.size>SESSION_BYTES||bytes(text)>OUTER_SESSION_BYTES)throw Error("Diagnostic session exceeds byte budget");
+      const result={session:s,text};packedCache.set(s,result);return result;
     }
     function packSessions(sessions,version){
-      const pack=()=>JSON.stringify({schema:2,version,sessions},null,2);
-      for(let i=0;i<sessions.length;i++){
-        const s=sessions[i]={...sessions[i],startup:Array.isArray(sessions[i].startup)?sessions[i].startup.slice():[],events:sessions[i].events.slice()};
-        // Keep the earliest archive evidence within a separate byte budget.
-        while(s.startup.length&&bytes(JSON.stringify(s.startup,null,2))>STARTUP_BYTES){
-          s.startup.pop();s.startupDropped=(s.startupDropped||0)+1;
-        }
-        while(bytes(JSON.stringify(s,null,2))>SESSION_BYTES&&trimEvents(s)){}
-        if(bytes(JSON.stringify(s,null,2))>SESSION_BYTES&&s.events.length===1){
-          s.events.pop();s.dropped=(s.dropped||0)+1;
-        }
-      }
-      let data=pack();
-      while(bytes(data)>MAX_FILE_BYTES){
-        const s=sessions.filter(s=>s.events.length>1).sort((a,b)=>b.events.length-a.events.length)[0];
-        if(!s||!trimEvents(s))break;
-        data=pack();
-      }
-      return {data,sessions};
+      const packed=sessions.map(packSession);
+      const data=packed.length
+        ? '{\n  "schema": 2,\n  "version": '+JSON.stringify(version)+',\n  "sessions": [\n'+packed.map(p=>p.text).join(",\n")+'\n  ]\n}'
+        : JSON.stringify({schema:2,version,sessions:[]},null,2);
+      return {data,sessions:packed.map(p=>p.session)};
     }
-  
+
     const birth=s=>s.started||parseInt(String(s.window).split("-")[0],36)||s.updated||0;
     async function write(session){
       if(!dir){const path=PathUtils.join(PathUtils.profileDir,"nocturne-diagnostics");await IOUtils.makeDirectory(path,{ignoreExisting:true});dir=path;}

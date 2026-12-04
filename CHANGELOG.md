@@ -1,3 +1,7 @@
+## 0.3.0-preview.221 — Bound diagnostic persistence work (P1a)
+
+Pack each window once per submitted snapshot using exact UTF-8 budgets, retain a chronological recent-event suffix and earliest startup archive, reuse packed inactive sessions and preserve severe-stall records. No motion or native behavior changes. Native performance comparison pending.
+
 ## 0.3.0-preview.220 — Bounded random-stall diagnostics
 
 Measure synchronous tab, Home, geometry, contour, address, panel, observer and recorder work. Correlate slow animation callbacks and foreground event-loop delays with recent measured scopes; retain a separate bounded severe-stall archive. No intentional layout or animation changes. Root cause and native performance overhead remain unverified.

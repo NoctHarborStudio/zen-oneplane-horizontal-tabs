@@ -1,5 +1,11 @@
 # Known issues
 
+## Runtime Performance & Reliability — P1–P7
+
+- OPEN: preview.219 user trace reports intermittent stalls and missing address/New Tab disclosure after extended normal use. Stalls are observed callback gaps, not presented FPS or attribution. Address focus without an animation begin and native TabOpen without Home reveal are separate symptoms; exact command/gate causes remain unproven.
+- P1a: preview.220 instrumentation already records spans, foreground timer gaps and severe stalls. Preview.221 bounds diagnostic packing work; native profiling and recorder-on/off comparison remain OPEN.
+- Next: P2 address admission and lifetime evidence; P3 New Tab command/fallback routing; P4 RAF/timer/observer ownership; P5 resource retention; P6 Gecko Profiler multi-window comparison; P7 long-session native acceptance. No visual redesign or new animation policy.
+
 ## OP-023 — Empty second tab row appears on narrow laptop
 
 - Status: **OPEN — user-observed native visual defect**, reported 2026-11-27 after the preview.219 startup mitigation. Exact installed version and viewport/DPI at the time of the photograph are not independently confirmed. User confirms the previously missing horizontal interface now works on the affected laptop; this is a limited native startup acceptance, not a full regression pass.

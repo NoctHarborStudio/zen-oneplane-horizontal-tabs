@@ -861,3 +861,26 @@ test("disabled recorder and stale span do not capture extra events",()=>{
  assert.equal(f.api.beginSpan("geometry-center"),undefined);assert.ok(!JSON.parse(f.api.dump()).events.some(x=>x.event==="perf.span"));
  f.api.dispose();assert.equal(f.timers.size,0);
 });
+
+test("P1a packed writer retains Unicode suffix, startup prefix and stalls across peer writes",async()=>{
+ const f=fixture({standalone:true});await f.api.flush();
+ const writer=f.win.__nocturneDiagnosticStore;
+ const session=(window,started)=>({schema:2,version,window,started,dropped:7,startup:Array.from({length:100},(_,i)=>({n:i,data:"я".repeat(1800)})),events:Array.from({length:3200},(_,i)=>({n:i,event:"sample",data:{value:"😀".repeat(250),a:[1,2,3]}})),stalls:[{n:1,event:"perf.frame-gap",data:{ms:120}}]});
+ const now=Date.now();
+ for(let i=1;i<=3;i++)assert.equal(await writer.submit(JSON.stringify(session("P1-"+i,now+i))),true);
+ const data=f.writes.at(-1).data,parsed=JSON.parse(data);
+ assert.equal(data,JSON.stringify(parsed,null,2));
+ assert.ok(new TextEncoder().encode(data).length<=2000000);
+ assert.equal(parsed.sessions.length,3);
+ for(const s of parsed.sessions){
+   assert.equal(s.startup[0].n,0);assert.ok(s.startupDropped>0);
+   assert.equal(s.events.at(-1).n,3199);
+   assert.equal(s.dropped+s.events.length,3207);
+   assert.equal(s.stalls[0].data.ms,120);
+   assert.ok(new TextEncoder().encode(JSON.stringify(s,null,2)).length<=620000);
+ }
+ const unchanged=JSON.stringify(parsed.sessions[0]);
+ assert.equal(await writer.submit(JSON.stringify({...session("P1-3",now+3),events:[{n:4000}]})),true);
+ assert.equal(JSON.stringify(JSON.parse(f.writes.at(-1).data).sessions[0]),unchanged);
+ f.api.dispose();
+});
