@@ -233,8 +233,8 @@ test("flat runtime ignores legacy envelope holds and retains exact commit and ph
 test("shared material preferences match CSS options and local inheritance; legacy remains opt-in",()=>{
  const prefs=JSON.parse(read("preferences.json")),get=k=>prefs.find(x=>x.property===k);
  const base=read("src/styles/base.css.part"),css=read("src/styles/contour.css.part");
- assert.equal(get("zen.nocturne.material.opacity").defaultValue,70);
- assert.equal(get("zen.nocturne.material.blur").defaultValue,24);
+ assert.equal(get("zen.nocturne.material.opacity").defaultValue,30);
+ assert.equal(get("zen.nocturne.material.blur").defaultValue,12);
  for(const [suffix,token,unit] of [["opacity","opacity","%"],["blur","blur","px"]]){
   const global="zen.nocturne.material."+suffix,local="zen.nocturne.material.top-plane."+suffix;
   assert.equal(get(local).defaultValue,-1);
