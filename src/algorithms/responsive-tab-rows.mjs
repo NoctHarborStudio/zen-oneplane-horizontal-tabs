@@ -30,7 +30,9 @@ export function planResponsiveTabRows(input) {
     return {id,side,row,slots:side==="left"&&near?seq.slice().reverse():seq.slice(),capacity,used,
       scrollable:scroll&&used>capacity,visibleTabs,visibleControls:visible-visibleTabs};
   };
-  const viable=(seq,c)=>!seq.length||c>=Math.min(plusWidth,width(seq[0]));
+  // A plus must be fully exposable in its viewport, not merely present.
+  const viable=(seq,c)=>!seq.length||(c>=Math.min(plusWidth,width(seq[0]))&&
+    (!seq.some(s=>typeof s==="string")||c>=plusWidth));
   const candidate=(homeRow,title,regions)=>({status:"planned",mode,sides:sides.slice(),homeRow,homeWidth:title,center,regions,
     hasSecondRow:homeRow===1||regions.some(r=>r.row===1&&r.slots.length>0),
     visibleTabs:regions.reduce((n,r)=>n+r.visibleTabs,0),visibleControls:regions.reduce((n,r)=>n+r.visibleControls,0)});
@@ -41,13 +43,16 @@ export function planResponsiveTabRows(input) {
     if(mode==="automatic"&&ll.length+rr.length&&tabs(ll)+tabs(rr)===0)return null;
     if(ll.length||rr.length){
       if(mode==="automatic"){
-        const merged=[...ll,...rr].filter(Number.isInteger).sort((a,b)=>a-b);
+        const overflow=new Set([...ll,...rr]);
+        const merged=[];
+        for(let i=0;i<widths.length;i++)if(overflow.has(i))merged.push(i);
         if(rr.includes("plus-right"))merged.push("plus-right");
         const c=bottom.end-bottom.start;
         if(!viable(merged,c))return null;
         regions.push(region("bottom",null,1,merged,c,true,false));
       }else if(ll.length&&rr.length){
-        const a=Math.max(0,center-gap/2-bottom.start),b=Math.max(0,bottom.end-center-gap/2);
+        const split=Math.max(bottom.start,Math.min(bottom.end,center));
+        const a=Math.max(0,split-gap/2-bottom.start),b=Math.max(0,bottom.end-split-gap/2);
         if(!viable(ll,a)||!viable(rr,b))return null;
         regions.push(region("bottom-left","left",1,ll,a,true),region("bottom-right","right",1,rr,b,true));
       }else{
@@ -70,7 +75,8 @@ export function planResponsiveTabRows(input) {
       if(i&&cost>space+gap)break;
       while(j>0&&cost+rp[m]-rp[m-j]>space+gap)j--;
       const a=n-i,b=m-j;
-      if((a&&c.left<Math.min(plusWidth,width(L[0])))||(b&&c.right<Math.min(plusWidth,width(R[0]))))continue;
+      if((a&&(c.left<Math.min(plusWidth,width(L[0])))||(hasL&&a===n&&c.left<plusWidth))||
+         (b&&(c.right<Math.min(plusWidth,width(R[0])))||(b===m&&c.right<plusWidth)))continue;
       const visible=upperTabs(i,hasL)+upperTabs(j,true)+lowerTabs(a,lf,n,hasL)+lowerTabs(b,rf,m,true);
       const controls=Number(hasL&&(i>0||(a===n&&lf>=n)))+Number(j>0||(b===m&&rf>=m));
       const imbalance=Math.abs(extent(lp,n-i,n)-extent(rp,m-j,m));
@@ -100,4 +106,56 @@ export function planResponsiveTabRows(input) {
   const iconDown=iconWidth<homeWidth?homeBottom(iconWidth):null;
   if(iconDown)return {...iconDown,reason:"icon-fallback"};
   return {status:"unavailable",reason:"insufficient-geometry"};
+}
+
+// Compare committed structure, not changing geometric capacities or x positions.
+export function sameResponsivePlacement(a,b){
+  if(a?.status!=="planned"||b?.status!=="planned")return false;
+  const same=(x,y)=>x.length===y.length&&x.every((v,i)=>v===y[i]);
+  return a.mode===b.mode&&a.homeRow===b.homeRow&&a.homeWidth===b.homeWidth&&
+    a.hasSecondRow===b.hasSecondRow&&same(a.sides,b.sides)&&a.regions.length===b.regions.length&&
+    a.regions.every((r,i)=>{const s=b.regions[i];return r.id===s.id&&r.row===s.row&&
+      r.side===s.side&&r.scrollable===s.scrollable&&same(r.slots,s.slots);});
+}
+
+// top excludes fixed controls and reserves, but includes the address extent.
+// Re-read actual native CSS width/margins and replan before commit.
+export function planResponsiveAddress(input){
+  const {preferredAddress,minAddress=36,compactRatio=.7,addressMargins=0,addressHidden=false,
+    addressGain=2,top,...layout}=input??{};
+  if(!Number.isFinite(preferredAddress)||!Number.isFinite(minAddress)||minAddress<=0||
+     preferredAddress<minAddress||!Number.isFinite(compactRatio)||compactRatio<=0||compactRatio>1||
+     !Number.isFinite(addressMargins)||typeof addressHidden!=="boolean"||
+     !Number.isSafeInteger(addressGain)||addressGain<1||
+     !top||!Number.isFinite(top.start)||!Number.isFinite(top.end)||top.end<top.start)
+    throw new TypeError("Invalid responsive address geometry");
+  const evaluate=addressWidth=>{
+    const extent=addressHidden?0:Math.max(0,addressWidth+addressMargins);
+    const start=top.start+extent;
+    if(start>top.end)return null;
+    const plan=planResponsiveTabRows({...layout,top:{start,end:top.end}});
+    return plan.status==="planned"?{status:"planned",addressWidth,addressExtent:extent,plan}:null;
+  };
+  const unavailable=()=>({status:"unavailable",reason:"insufficient-address-and-tab-geometry"});
+  if(addressHidden){
+    const result=evaluate(0);
+    return result?{...result,reason:"address-hidden"}:unavailable();
+  }
+  const preferred=evaluate(preferredAddress);
+  // Three deterministic requests, not a feedback loop driven by painted
+  // widths. The minimum icon is a last resort, not a way to gain one tab.
+  const compactWidth=Math.max(minAddress,Math.min(preferredAddress,Math.round(preferredAddress*compactRatio)));
+  const compact=compactWidth===preferredAddress?preferred:evaluate(compactWidth);
+  if(preferred&&compact){
+    const a=preferred.plan,b=compact.plan;
+    const better=(!b.hasSecondRow&&a.hasSecondRow)||
+      (b.hasSecondRow===a.hasSecondRow&&b.homeWidth>a.homeWidth&&b.visibleTabs>=a.visibleTabs)||
+      (b.hasSecondRow===a.hasSecondRow&&b.homeWidth>=a.homeWidth&&b.visibleTabs-a.visibleTabs>=addressGain&&
+        b.visibleControls>=a.visibleControls);
+    return better?{...compact,reason:"compact-benefit"}:{...preferred,reason:"preferred"};
+  }
+  if(preferred)return {...preferred,reason:"preferred"};
+  if(compact)return {...compact,reason:"compact-fallback"};
+  const minimum=compactWidth===minAddress?null:evaluate(minAddress);
+  return minimum?{...minimum,reason:"minimum-fallback"}:unavailable();
 }
