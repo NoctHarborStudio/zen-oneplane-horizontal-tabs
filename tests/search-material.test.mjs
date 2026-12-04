@@ -3,14 +3,9 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const read=p=>readFileSync(new URL("../"+p,import.meta.url),"utf8");
 const base=read("src/styles/base.css.part"),address=read("src/styles/address.css.part"),home=read("src/home/shared-home.js.part");
-test("search surfaces independently inherit global opacity and blur, including explicit zero",()=>{
- const prefs=JSON.parse(read("preferences.json"));
- for(const role of ["address","home-search"])for(const [prop,unit] of [["opacity","%"],["blur","px"]]){
-  const token="--nocturne-"+role+"-"+prop,key="zen.nocturne.material."+role+"."+prop;
-  const pref=prefs.find(p=>p.property===key);
-  assert.equal(pref.defaultValue,-1);
-  assert.ok(base.includes(token+": var(--nocturne-glass-"+prop+")"));
-  for(const option of pref.options.filter(o=>o.value!==-1))assert.ok(base.includes('(-moz-pref("'+key+'", '+option.value+')) { '+token+': '+option.value+unit+'; }'));
+test("search surfaces inherit the fixed Glass material",()=>{
+ for(const role of ["address","home-search"])for(const prop of ["opacity","blur"]){
+  assert.ok(base.includes("--nocturne-"+role+"-"+prop+": var(--nocturne-glass-"+prop+")"));
  }
  assert.ok(base.includes("var(--nocturne-address-tint) var(--nocturne-address-opacity)"));
  assert.ok(base.includes("var(--nocturne-home-search-tint) var(--nocturne-home-search-opacity)"));

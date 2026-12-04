@@ -86,7 +86,7 @@
 /* Nocturne preview.18 diagnostic recorder — read-only chrome telemetry.
  * No content, URLs, titles, input values or native identifiers. */
 (()=>{
-  const win=window,doc=document,root=doc.documentElement,VERSION="0.3.0-preview.222",PREF="zen.nocturne.diagnostics.enabled";
+  const win=window,doc=document,root=doc.documentElement,VERSION="0.3.0-preview.223",PREF="zen.nocturne.diagnostics.enabled";
   if(typeof win.addUnloadListener!=="function"||root.hasAttribute("popup-window"))return;
   try{win.__nocturneDiagnostics?.dispose?.();}catch{}
   const started=Date.now(),id=started.toString(36)+"-"+Math.random().toString(36).slice(2,8);
@@ -5198,9 +5198,8 @@ function normalizeAutomaticTabRows(plan,count,boundary) {
   const surface = html("div");
   surface.id = "oneplane-toolbar-surface";
   surface.setAttribute("aria-hidden", "true");
-  // Shape selection is fixed for this Layout lease (restart to change).
-  if(!prefs.getBoolPref("zen.nocturne.material.legacy-toolbar",false))
-    surface.setAttribute("data-op-material-flat","");
+  // One code-owned material: stale legacy preferences cannot select another surface.
+  surface.setAttribute("data-op-material-flat","");
   // A real element, not a native theme pseudo-element. Keep the background
   // behind the controls and above the web surface without receiving input.
   for (const [name, value] of Object.entries({

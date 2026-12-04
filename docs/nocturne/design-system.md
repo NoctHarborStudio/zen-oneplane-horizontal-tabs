@@ -126,3 +126,7 @@ Next: accept/refine profile and interruption semantics, then DS3.3 pure motion c
 ## DS2 — lighter Glass visual trial (preview.222)
 
 User selected the in-chat comparison at 30% tint opacity / 12px blur. Supersedes the original 70% / 24px visual target for global defaults; retain local inheritance and explicit values. No motion change; DS3 deferred until material acceptance, existing motion remains the reference. Sine may retain saved global values; do not silently overwrite them. Native persistent top-plane blur bypass, overlapping Address fill, Mica, existing shadow and bookmark issues unchanged; native acceptance pending.
+
+## DS2 — code-owned material trial (preview.223)
+
+User requests one material in code and no material settings during visual tuning. Remove all 38 Glass preferences from the manifest, all 250 CSS material preference rules, and the runtime legacy-toolbar preference gate. Flat surface is mandatory for this trial; retain historical legacy algorithm and tests for now. Stored values are not modified; they have no runtime effect. One CSS palette (30% tint, 12px blur, 12px radius, 12% border, 20% shadow) feeds existing roles; accessibility, compact/persistent geometry, modal shade and motion unchanged. Separate native Home/window backdrop and contour geometry preferences remain outside this scope. Native visual acceptance open.

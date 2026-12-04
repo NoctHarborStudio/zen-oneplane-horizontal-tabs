@@ -3,13 +3,9 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const read=p=>readFileSync(new URL("../"+p,import.meta.url),"utf8");
 const base=read("src/styles/base.css.part"),css=read("src/styles/library.css.part");
-test("Library and History share one inherited material, with zero override supported",()=>{
- const prefs=JSON.parse(read("preferences.json"));
- for(const [prop,unit] of [["opacity","%"],["blur","px"]]){
-  const key="zen.nocturne.material.library."+prop,token="--nocturne-library-"+prop,pref=prefs.find(x=>x.property===key);
-  assert.equal(pref.defaultValue,-1);
-  assert.ok(base.includes(token+": var(--nocturne-glass-"+prop+")"));
-  for(const o of pref.options.filter(x=>x.value!==-1))assert.ok(base.includes('(-moz-pref("'+key+'", '+o.value+')) { '+token+': '+o.value+unit+'; }'));
+test("Library and History share the fixed Glass material",()=>{
+ for(const role of ["library"])for(const prop of ["opacity","blur"]){
+  assert.ok(base.includes("--nocturne-"+role+"-"+prop+": var(--nocturne-glass-"+prop+")"));
  }
  assert.ok(base.includes("var(--nocturne-library-tint) var(--nocturne-library-opacity)"));
  assert.ok(base.includes("--nocturne-library-opacity: 100%"));

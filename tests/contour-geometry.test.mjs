@@ -230,21 +230,10 @@ test("flat runtime ignores legacy envelope holds and retains exact commit and ph
  assert.equal(y.api.paintContour(true),false);assert.equal(y.api.key(),"");
  assert.equal(y.api.paintContour(true),true);
 });
-test("shared material preferences match CSS options and local inheritance; legacy remains opt-in",()=>{
- const prefs=JSON.parse(read("preferences.json")),get=k=>prefs.find(x=>x.property===k);
- const base=read("src/styles/base.css.part"),css=read("src/styles/contour.css.part");
- assert.equal(get("zen.nocturne.material.opacity").defaultValue,30);
- assert.equal(get("zen.nocturne.material.blur").defaultValue,12);
- for(const [suffix,token,unit] of [["opacity","opacity","%"],["blur","blur","px"]]){
-  const global="zen.nocturne.material."+suffix,local="zen.nocturne.material.top-plane."+suffix;
-  assert.equal(get(local).defaultValue,-1);
-  assert.ok(css.includes("--nocturne-surface-"+token+": var(--nocturne-glass-"+token+")"));
-  for(const opt of get(global).options)assert.ok(base.includes('(-moz-pref("'+global+'", '+opt.value+')) { --nocturne-glass-'+token+': '+opt.value+unit+'; }'));
-  for(const opt of get(local).options.filter(x=>x.value!==-1))assert.ok(css.includes('(-moz-pref("'+local+'", '+opt.value+')) { --nocturne-surface-'+token+': '+opt.value+unit+'; }'));
- }
- assert.equal(get("zen.nocturne.material.legacy-toolbar").defaultValue,false);
- assert.equal(get("zen.nocturne.material.legacy-toolbar").restart,true);
- assert.ok(read("src/layout/surface.js.part").includes('if(!prefs.getBoolPref("zen.nocturne.material.legacy-toolbar",false))'));
+test("flat contour uses the fixed code-owned material",()=>{
+ const css=read("src/styles/contour.css.part");
+ for(const prop of ["opacity","blur"])assert.ok(css.includes("--nocturne-surface-"+prop+": var(--nocturne-glass-"+prop+")"));
+ assert.ok(read("src/layout/surface.js.part").includes('surface.setAttribute("data-op-material-flat","");'));
  assert.ok(read("src/layout/contour-settings.js.part").includes("flat:true,transparency:0,strength:100,hold:0"));
  assert.ok(css.includes("var(--nocturne-top-plane-tint) var(--nocturne-surface-opacity)"));
  assert.ok(css.includes("forced-colors: active"));

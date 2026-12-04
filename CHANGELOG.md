@@ -1,3 +1,7 @@
+## 0.3.0-preview.223 — One code-owned Glass material
+
+Remove the 38 Glass settings and 250 preference-dependent CSS rules while visual tuning is in progress. All migrated roles use the same code-owned 30% tint / 12px blur palette; saved material preferences and the legacy-toolbar toggle no longer affect rendering. Preserve stored values, accessibility, motion and native geometry/backdrop behavior. Native visual acceptance pending.
+
 ## 0.3.0-preview.222 — Lighter Glass defaults
 
 Set global Glass tint opacity to 30% and blur to 12px based on the user's selected comparison. Preserve explicit values, local overrides, tint presets, geometry, motion, accessibility and native backdrop policy. Existing saved preferences may require selecting the new values in Sine settings. Native visual acceptance pending.
