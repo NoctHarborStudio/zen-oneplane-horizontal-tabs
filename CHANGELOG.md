@@ -1,3 +1,7 @@
+## 0.3.0-preview.222 — Lighter Glass defaults
+
+Set global Glass tint opacity to 30% and blur to 12px based on the user's selected comparison. Preserve explicit values, local overrides, tint presets, geometry, motion, accessibility and native backdrop policy. Existing saved preferences may require selecting the new values in Sine settings. Native visual acceptance pending.
+
 ## 0.3.0-preview.221 — Bound diagnostic persistence work (P1a)
 
 Pack each window once per submitted snapshot using exact UTF-8 budgets, retain a chronological recent-event suffix and earliest startup archive, reuse packed inactive sessions and preserve severe-stall records. No motion or native behavior changes. Native performance comparison pending.

@@ -282,7 +282,7 @@
     "property": "zen.nocturne.material.opacity",
     "label": "Glass — global tint opacity",
     "value": "number",
-    "defaultValue": 70,
+    "defaultValue": 30,
     "placeholder": false,
     "options": [
       {
@@ -336,7 +336,7 @@
     "property": "zen.nocturne.material.blur",
     "label": "Glass — global blur",
     "value": "number",
-    "defaultValue": 24,
+    "defaultValue": 12,
     "placeholder": false,
     "options": [
       {

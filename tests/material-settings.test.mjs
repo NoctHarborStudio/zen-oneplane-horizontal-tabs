@@ -6,7 +6,7 @@ const base=read("src/styles/base.css.part"),prefs=JSON.parse(read("preferences.j
 const contour=read("src/styles/contour.css.part");
 test("all Glass preference options, defaults and independent overrides match CSS tokens",function(){
  const roles={"top-plane":["tint","opacity","blur"],address:["tint","opacity","blur","radius","border"],"home-search":["tint","opacity","blur","radius","border"],hub:["tint","opacity","blur","radius","border","shadow"],downloads:["tint","opacity","blur","radius","border","shadow"],library:["tint","opacity","blur","radius","border","shadow"]};
- const defaults={tint:0,opacity:70,blur:24,radius:12,border:12,shadow:20};
+ const defaults={tint:0,opacity:30,blur:12,radius:12,border:12,shadow:20};
  const prefix="zen.nocturne.material.";
  const get=k=>{const matches=prefs.filter(p=>p.property===prefix+k);assert.equal(matches.length,1,k);return matches[0]};
  const rules=[...(base+"\n"+contour).matchAll(/@media \(-moz-pref\("zen\.nocturne\.material\.([^"]+)", (-?\d+)\)\) \{ (--[\w-]+): ([^;]+); \}/g)].map(([,key,value,token,paint])=>({key,value:Number(value),token,paint}));

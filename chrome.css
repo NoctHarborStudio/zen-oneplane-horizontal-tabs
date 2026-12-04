@@ -32,8 +32,8 @@
 @-moz-document url("chrome://browser/content/browser.xhtml") {
   :root {
     --nocturne-glass-tint: light-dark(#f4f5f9, #15171e);
-    --nocturne-glass-opacity: 70%;
-    --nocturne-glass-blur: 24px;
+    --nocturne-glass-opacity: 30%;
+    --nocturne-glass-blur: 12px;
     --nocturne-glass-radius: 12px;
     --nocturne-glass-border-strength: 12%;
     --nocturne-glass-shadow-strength: 20%;
